@@ -801,6 +801,7 @@
             cell.title = item.label;
         }
         if (item.add) cell.classList.add('is-add');
+        if (item.pick) bindLongPress(cell, () => diagnosePick(item.pick));
 
         const glyph = el('div', 'tt-dock-cell-icon');
         glyph.append(chipGlyph(item.icon));
@@ -1518,6 +1519,27 @@
         }
         node.dataset.ttDockHidden = '1';
         for (const [prop, value] of Object.entries(HIDE_PROPS)) node.style.setProperty(prop, value, 'important');
+        ensureNodeGuard(node);
+    }
+
+    /**
+     * 单独盯住这个节点的 style：插件每帧把 display 改回去时，下一瞬间再压回来。
+     * 只观察我们自己藏过的少数节点，不会给整页 DOM 增加负担。
+     */
+    const nodeGuards = new Map();
+
+    function ensureNodeGuard(node) {
+        if (nodeGuards.has(node)) return;
+        const observer = new MutationObserver(() => {
+            if (!inlineHidden.has(node)) return;
+            for (const [prop, value] of Object.entries(HIDE_PROPS)) {
+                const keep = node.style.getPropertyValue(prop) === value
+                    && node.style.getPropertyPriority(prop) === 'important';
+                if (!keep) node.style.setProperty(prop, value, 'important');
+            }
+        });
+        observer.observe(node, { attributes: true, attributeFilter: ['style'] });
+        nodeGuards.set(node, observer);
     }
 
     function inlineShow(node) {
@@ -1533,6 +1555,8 @@
         } else {
             for (const prop of Object.keys(HIDE_PROPS)) node.style.removeProperty(prop);
         }
+        nodeGuards.get(node)?.disconnect();
+        nodeGuards.delete(node);
         delete node.dataset.ttDockHidden;
     }
 
@@ -1659,6 +1683,7 @@
             toast('这是个容器，收进来会把里面的按钮一起藏掉');
             return;
         }
+        if (node) pick.wrap = floatingHostOf(node);
         state.picks.push(pick);
         applyPicks();
         saveState(true);
@@ -1670,6 +1695,40 @@
      * 收纳完验证一次：真看不见就结束；还被插件改回显示，就把最近的那层小悬浮容器一起藏掉，
      * 藏不住则明说，不装作成功。
      */
+    /**
+     * 球外面那层悬浮宿主：st-mate 收纳野生悬浮物时藏的是宿主，不是里面那颗小按钮。
+     * 只藏按钮的话，宿主自己画的圆环 / 背板还留着，看起来就像"没收起"。
+     */
+    function floatingHostOf(node) {
+        let cur = node?.parentElement;
+        for (let i = 0; cur && i < 3; i += 1, cur = cur.parentElement) {
+            if (!cur || cur === document.body || cur === document.documentElement) return '';
+            if (isProtectedChrome(cur) || noDescend(cur)) return '';
+            const pos = effectivePosition(cur, styleOf(cur));
+            if (pos !== 'fixed' && pos !== 'absolute') continue;
+            const { w, h } = boxSize(cur);
+            if (w > 520 || h > 520) return '';
+            if (isContainerLike(cur) && clickableDescendants(cur).length > 1) return '';
+            return cssPath(cur);
+        }
+        return '';
+    }
+
+    /** 长按格子：把自己这条记录到底指着什么、现在算不算藏住，直接报出来。 */
+    function diagnosePick(key) {
+        const pick = state.picks.find(item => item.key === key);
+        if (!pick) return;
+        const targets = hideTargetsOf(pick);
+        const detail = targets.slice(0, 2).map(node => {
+            const style = styleOf(node);
+            return `${node.tagName.toLowerCase()}#${node.id || '-'}[${style?.display || '?'}/${style?.visibility || '?'}/${style?.opacity || '?'}]`;
+        }).join(' ');
+        const state2 = targets.length
+            ? (targets.some(node => !isVisuallyHidden(node)) ? '仍可见' : '已隐藏')
+            : '没找到节点';
+        toast(`「${pick.label}」${state2}｜命中 ${targets.length}｜${pick.selector}${pick.wrap ? `｜宿主 ${pick.wrap}` : ''}｜${detail}`);
+    }
+
     function confirmHidden(pick) {
         if (!state.picks.includes(pick)) return;
         const targets = hideTargetsOf(pick);
