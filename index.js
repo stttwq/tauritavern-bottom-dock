@@ -912,9 +912,13 @@
         }
     }
 
-    /** 实际要藏/要临时放出来的节点（可能有多份）：Shadow 模式可能藏宿主，也可能只藏里面的球。 */
-    function hideTargetsOf(pick) {
-        if (pick.mode !== 'shadow') return resolvePickAll(pick);
+    /**
+     * 实际要藏/要临时放出来的节点（可能有多份）。
+     * strict = 只认记录里的选择器，不做指纹猜测：藏错一个按钮比少藏一个严重得多，
+     * 宁可让控制台之类的东西重新露出来，也不能靠"同标签同 class"把旁边的按钮一起藏掉。
+     */
+    function hideTargetsOf(pick, strict = true) {
+        if (pick.mode !== 'shadow') return resolvePickAll(pick, { strict });
         const out = [];
         for (const host of safeQueryAll(pick.hostSelector)) {
             if (!host?.shadowRoot) continue;
@@ -925,7 +929,7 @@
                 out.push(host);
             }
         }
-        if (out.length) return out;
+        if (out.length || strict) return out;
         const node = resolvePick(pick);
         return node ? [node] : [];
     }
@@ -962,8 +966,9 @@
     }
 
     /** 按记录找回节点：选择器 → Shadow 宿主 + 内路径 → key → 指纹。全部命中项都返回（插件可能重建了多份）。 */
-    function resolvePickAll(pick) {
+    function resolvePickAll(pick, opts = {}) {
         if (!pick) return [];
+        const strict = opts.strict === true;
         const out = [];
         const push = node => {
             if (node && !out.includes(node)) out.push(node);
@@ -978,7 +983,7 @@
             }
         }
         for (const node of safeQueryAll(pick.selector)) push(node);
-        if (out.length) return out;
+        if (out.length || strict) return out;
 
         for (const cand of allCandidates()) {
             if (cand.key === pick.key) push(cand.node);
@@ -1479,7 +1484,8 @@
 
     /* ───────────────────────── 收纳与恢复 ───────────────────────── */
 
-    const inlineHidden = new WeakMap();
+    /** 记住被我们内联藏过的节点（用 Map 而不是 WeakMap，才能主动把"没人管"的节点放出来）。 */
+    const inlineHidden = new Map();
 
     function inlineHide(node) {
         if (!node?.style) return;
@@ -1506,6 +1512,25 @@
             node.style.removeProperty('display');
         }
         delete node.dataset.ttDockHidden;
+    }
+
+    /**
+     * 收尾：藏过但现在已经没有任何收纳记录负责的节点，一律放出来。
+     * 这是"记录被自动作废、节点却一直藏着"的解药——控制台这类东西不会再永久消失。
+     */
+    function releaseOrphans(covered) {
+        for (const node of [...inlineHidden.keys()]) {
+            if (!covered.has(node) || !node.isConnected) inlineShow(node);
+        }
+        let marked = [];
+        try {
+            marked = [...document.querySelectorAll('[data-tt-dock-hidden="1"]')];
+        } catch {
+            marked = [];
+        }
+        for (const node of marked) {
+            if (!covered.has(node)) inlineShow(node);
+        }
     }
 
     const droppedPicks = new Set();
@@ -1568,12 +1593,16 @@
         }
 
         // 2) 内联：Shadow 内部 document 级 CSS 打不进去；插件重建出多份时也要逐份藏
+        const covered = new Set();
         for (const pick of state.picks) {
             for (const target of hideTargetsOf(pick)) {
                 if (isProtectedChrome(target)) continue;
                 inlineHide(target);
+                covered.add(target);
             }
         }
+        // 3) 收尾：没人负责的隐藏一律撤销，别让某个控件被"藏了但记录没了"卡死
+        releaseOrphans(covered);
     }
 
     function addPick(pick) {
