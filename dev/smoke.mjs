@@ -604,6 +604,74 @@ const stayOpen = host10.style.display !== 'none';
 open10 = false;                       // 用户把手机收起来了
 await tick(2000);
 log('39. stays open while widget is open:', stayOpen, '| closed again:', `"${host10.style.display}"`);
+// 面板挂到 body 上（球自己不长大）：第一枪就算生效，球必须立刻藏回去，面板留在页面上
+const w11 = new Window({ url: 'http://localhost/' });
+const d11 = w11.document;
+d11.body.innerHTML = `
+<div id="sheld">
+  <div id="chat"></div>
+  <div id="form_sheld">
+    <div id="send_form"><div id="leftSendForm"></div><div id="send_textarea"></div><div id="rightSendForm"><div id="send_but"></div></div></div>
+  </div>
+</div>
+<div id="extensionsMenu" style="display:none;"><div class="list-group-item"><span>同步面板</span></div></div>
+<button id="modal-ball" style="position:fixed;width:44px;height:44px;right:20px;top:240px;">控制台球</button>`;
+const modalBall = d11.getElementById('modal-ball');
+modalBall.getBoundingClientRect = () => ({ left: 320, top: 240, right: 364, bottom: 284, width: 44, height: 44, x: 320, y: 240 });
+modalBall.addEventListener('click', () => {
+  if (d11.getElementById('modal-panel')) return;
+  const panel = d11.createElement('div');
+  panel.id = 'modal-panel';
+  panel.textContent = '控制台面板';
+  d11.body.append(panel);
+});
+w11.localStorage.setItem('tt-bottom-dock:state', JSON.stringify({
+  added: [],
+  picks: [{ key: 'id:modal-ball', label: '控制台球', icon: '', mode: 'css', selector: '#modal-ball', fp: { tag: 'button', classes: [], text: '控制台球' } }],
+}));
+w11.eval(fs.readFileSync(indexPath, 'utf8'));
+await tick(1400);
+d11.getElementById('tt-dock-trigger')?.dispatchEvent(new w11.MouseEvent('click', { bubbles: true }));
+await tick(200);
+const cell11 = [...d11.querySelectorAll('#tt-dock-pop .tt-dock-cell')].find(node => node.dataset.pick === 'id:modal-ball');
+cell11?.dispatchEvent(new w11.MouseEvent('click', { bubbles: true }));
+await tick(1800);
+log('40. foreign panel opens, ball stays hidden:', `"${modalBall.style.display}"`,
+  '| panel:', Boolean(d11.getElementById('modal-panel')));
+
+// 只在"看得见"时才认手指的控件：第一枪落空，第二枪（还原后派发）必须打得中，并且开着不收回
+const w12 = new Window({ url: 'http://localhost/' });
+const d12 = w12.document;
+d12.body.innerHTML = `
+<div id="sheld">
+  <div id="chat"></div>
+  <div id="form_sheld">
+    <div id="send_form"><div id="leftSendForm"></div><div id="send_textarea"></div><div id="rightSendForm"><div id="send_but"></div></div></div>
+  </div>
+</div>
+<div id="extensionsMenu" style="display:none;"><div class="list-group-item"><span>同步面板</span></div></div>
+<button id="shy-ball" style="position:fixed;width:44px;height:44px;right:20px;top:200px;">害羞球</button>`;
+const shy = d12.getElementById('shy-ball');
+let open12 = false;
+shy.getBoundingClientRect = () => (open12
+  ? { left: 40, top: 80, right: 340, bottom: 500, width: 300, height: 420, x: 40, y: 80 }
+  : { left: 320, top: 200, right: 364, bottom: 244, width: 44, height: 44, x: 320, y: 200 });
+shy.addEventListener('click', () => {
+  if (w12.getComputedStyle(shy).display === 'none') return;   // 藏起来时它不认
+  open12 = true;
+});
+w12.localStorage.setItem('tt-bottom-dock:state', JSON.stringify({
+  added: [],
+  picks: [{ key: 'id:shy-ball', label: '害羞球', icon: '', mode: 'css', selector: '#shy-ball', fp: { tag: 'button', classes: [], text: '害羞球' } }],
+}));
+w12.eval(fs.readFileSync(indexPath, 'utf8'));
+await tick(1400);
+d12.getElementById('tt-dock-trigger')?.dispatchEvent(new w12.MouseEvent('click', { bubbles: true }));
+await tick(200);
+const cell12 = [...d12.querySelectorAll('#tt-dock-pop .tt-dock-cell')].find(node => node.dataset.pick === 'id:shy-ball');
+cell12?.dispatchEvent(new w12.MouseEvent('click', { bubbles: true }));
+await tick(2000);
+log('41. shy widget opened on second shot:', open12, '| still visible:', shy.style.display !== 'none');
 log('DONE3');
 
 // 冒烟跑完后主动退出：happy-dom 内部定时器不会自己释放

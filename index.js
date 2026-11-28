@@ -891,7 +891,6 @@
             h: Math.round(rect.height || 0),
             kids: node.childElementCount || 0,
             shadowKids: node.shadowRoot ? node.shadowRoot.querySelectorAll('*').length : 0,
-            bodyKids: document.body.childElementCount,
         };
     }
 
@@ -901,8 +900,40 @@
         return Math.abs(now.w - before.w) > 6
             || Math.abs(now.h - before.h) > 6
             || Math.abs(now.kids - before.kids) > 0
-            || Math.abs(now.shadowKids - before.shadowKids) > 2
-            || Math.abs(now.bodyKids - before.bodyKids) > 0;
+            || Math.abs(now.shadowKids - before.shadowKids) > 2;
+    }
+
+    /** 它真的被点开了：把藏起来的宿主放出来，并挂起隐藏，直到它收起。 */
+    function revealOpened(pick, targets) {
+        const open = new Set([...targets]);
+        for (const wrap of safeQueryAll(pick.wrap)) open.add(wrap);
+        revealHold.add(pick.key);
+        applyPicks();   // 先把这条记录的 CSS 规则摘掉，不然内联还原了、样式表还压着
+        for (const item of open) inlineShow(item);
+    }
+
+    /** 点击后的一小段窗口里，聊天区之外有没有新东西挂上来（很多面板是挂到 body 上的）。 */
+    function watchForeignMount(ms) {
+        if (typeof MutationObserver !== 'function') return Promise.resolve(false);
+        return new Promise(resolve => {
+            let mounted = false;
+            const observer = new MutationObserver(records => {
+                if (mounted) return;
+                for (const record of records) {
+                    for (const added of record.addedNodes || []) {
+                        if (added.nodeType !== 1) continue;
+                        if (added.closest?.('#chat') || added.id === 'chat') continue;
+                        mounted = true;
+                        return;
+                    }
+                }
+            });
+            observer.observe(document.body, { childList: true, subtree: true });
+            setTimeout(() => {
+                observer.disconnect();
+                resolve(mounted);
+            }, ms);
+        });
     }
 
     /** 控件开着就让它开着；变回原样（或超过 30 秒）再按记录藏回去。 */
@@ -916,7 +947,7 @@
                 return;
             }
             const idle = !widgetChanged(anchor, before);
-            if (idle || ticks > 42) {
+            if (idle || ticks > 20) {
                 clearInterval(timer);
                 revealHold.delete(pick.key);
                 applyPicks();
@@ -958,29 +989,52 @@
             toast(`「${pick.label || '控件'}」只在它原来的页面有效`);
             return;
         }
-        // 临时完全复活：目标与它所在的宿主层都按原样式还原（不是 visibility:hidden 那种假复活——
-        // 很多悬浮件的处理器会查 getComputedStyle / elementFromPoint，假复活在它们眼里等于不存在）。
-        // 露在屏幕上 0.5 秒左右，点完立刻按记录藏回去。
-        const reveal = new Set([...targets]);
-        for (const wrap of safeQueryAll(pick.wrap)) reveal.add(wrap);
+
         const anchor = targets[0] || clickNode;
-        const before = widgetSignature(anchor);
-        revealHold.add(pick.key);
-        for (const node of reveal) inlineShow(node);
-        setTimeout(() => {
-            const ctl = primaryControl(clickNode) || clickNode;
-            dispatchTap(ctl);
+        const signature = widgetSignature(anchor);
+        const ctl = primaryControl(clickNode) || clickNode;
+
+        // 第一枪：保持隐藏直接派发。多数控件吃这一套，屏幕上什么都不用露。
+        const probe = watchForeignMount(450);
+        dispatchTap(ctl);
+        setTimeout(async () => {
+            const foreignMounted = await probe;
+            if (!state.picks.includes(pick)) return;
+            if (widgetChanged(anchor, signature)) {
+                // 点开了：把宿主放出来让它真的看得见，等它收起再藏回去
+                revealOpened(pick, targets);
+                watchUntilClosed(pick, anchor, signature);
+                return;
+            }
+            if (foreignMounted) {
+                // 面板挂到别处去了（body 级弹层）：说明第一枪已经生效，球本身不需要露出来，
+                // 直接按记录藏回去，面板在它自己的容器里继续留着
+                revealHold.delete(pick.key);
+                applyPicks();
+                return;
+            }
+            // 第二枪：有的控件要真在屏幕上才认手指，把目标和宿主一起还原后再派发一次
+            const reveal = new Set([...targets]);
+            for (const wrap of safeQueryAll(pick.wrap)) reveal.add(wrap);
+            revealHold.add(pick.key);
+            applyPicks();
+            for (const item of reveal) inlineShow(item);
             setTimeout(() => {
-                // 它真被点开了（尺寸/内容变了）就一直放它开着，等它自己收起再藏回去；
-                // 没反应才收回去，避免白露一秒。
-                if (widgetChanged(anchor, before)) {
-                    watchUntilClosed(pick, anchor, before);
-                } else {
-                    revealHold.delete(pick.key);
-                    applyPicks();
-                }
-            }, 1100);
-        }, 80);
+                dispatchTap(ctl);
+                setTimeout(() => {
+                    if (!state.picks.includes(pick)) {
+                        revealHold.delete(pick.key);
+                        return;
+                    }
+                    if (widgetChanged(anchor, signature)) {
+                        watchUntilClosed(pick, anchor, signature);
+                    } else {
+                        revealHold.delete(pick.key);
+                        applyPicks();
+                    }
+                }, 700);
+            }, 90);
+        }, 500);
     }
 
     /**
