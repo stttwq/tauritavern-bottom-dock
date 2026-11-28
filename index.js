@@ -1,9 +1,13 @@
 /* 底栏收纳助手 — TauriTavern / SillyTavern 纯前端第三方扩展
  *
- * 思路：不移动、不改写任何插件自己的 DOM，只做两件事：
- *   1) 采集 #extensionsMenu（魔棒菜单）里的行，底栏放常用项，点击时代理原元素 click；
- *   2) 「点选收纳」把某个悬浮件用一条 display:none 规则藏起来，底栏放一个代理点击的 chip。
- * 这样插件自己的状态机、面板、生命周期都不受影响，随时可撤销。
+ * UI 模型：
+ *   发送键左侧只有一个收纳图标（#tt-dock-trigger）。
+ *   点它弹出一个面板（#tt-dock-pop），里面装两段内容：
+ *     1) 从魔棒菜单 #extensionsMenu 采集到的快捷入口
+ *     2) 被「点选收纳」藏起来的悬浮件
+ *   全部项都在面板里，不再单独占一行。
+ *
+ * 原则：不移动、不改写任何插件自己的 DOM，只做「采集 + 代理点击」。
  */
 (() => {
     'use strict';
@@ -16,9 +20,8 @@
     const NAMESPACE = 'tt-bottom-dock';
     const STATE_KEY = 'dock-v1';
     const LOCAL_KEY = 'tt-bottom-dock:state';
-    const BAR_ID = 'tt-dock';
-    const INLINE_ID = 'tt-dock-inline';
-    const SHEET_ID = 'tt-dock-sheet';
+    const TRIGGER_ID = 'tt-dock-trigger';
+    const POP_ID = 'tt-dock-pop';
     const HIDE_STYLE_ID = 'tt-dock-hide-style';
     const TOAST_ID = 'tt-dock-toast';
     const HINT_ID = 'tt-dock-pick-hint';
@@ -34,14 +37,14 @@
 
     /** @type {typeof DEFAULT_STATE} */
     let state = normalizeState(null);
-    /** @type {Map<string, {key:string, label:string, icon:any, order:number, getElement:()=>HTMLElement|null}>} */
     let entries = new Map();
+    let keyIndex = new Map();
     let menuObserver = null;
     let refreshTimer = 0;
     let saveTimer = 0;
     let picking = false;
     let pickHintEl = null;
-    let sheetEl = null;
+    let popEl = null;
     let started = false;
 
     /* ───────────────────────── 小工具 ───────────────────────── */
@@ -70,13 +73,43 @@
         node.__timer = setTimeout(() => node.classList.remove('is-visible'), 1600);
     }
 
+    function bindLongPress(node, handler) {
+        let timer = 0;
+        let fired = false;
+        let startX = 0;
+        let startY = 0;
+        const cancel = () => clearTimeout(timer);
+
+        node.addEventListener('pointerdown', event => {
+            if (event.pointerType === 'mouse' && event.button !== 0) return;
+            fired = false;
+            startX = event.clientX;
+            startY = event.clientY;
+            cancel();
+            timer = setTimeout(() => {
+                fired = true;
+                handler();
+            }, LONG_PRESS_MS);
+        });
+        node.addEventListener('pointermove', event => {
+            if (Math.abs(event.clientX - startX) > 8 || Math.abs(event.clientY - startY) > 8) cancel();
+        });
+        node.addEventListener('pointerup', cancel);
+        node.addEventListener('pointercancel', cancel);
+        node.addEventListener('pointerleave', cancel);
+        node.addEventListener('click', event => {
+            if (!fired) return;
+            fired = false;
+            event.preventDefault();
+            event.stopPropagation();
+        }, true);
+    }
+
     /* ───────────────────────── 持久化 ───────────────────────── */
 
     function normalizeState(value) {
         const next = clone(DEFAULT_STATE);
-        if (!value || typeof value !== 'object') {
-            return next;
-        }
+        if (!value || typeof value !== 'object') return next;
         if (typeof value.enabled === 'boolean') next.enabled = value.enabled;
         if (Array.isArray(value.pinned)) {
             next.pinned = value.pinned.filter(item => typeof item === 'string');
@@ -95,7 +128,6 @@
                     selector: String(item.selector),
                     label: typeof item.label === 'string' ? item.label : '',
                     icon: typeof item.icon === 'string' ? item.icon : '',
-                    // 指纹：选择器失效时（插件重渲染换了 id/class 顺序）的兜底匹配
                     fp: item.fp && typeof item.fp === 'object'
                         ? {
                             tag: typeof item.fp.tag === 'string' ? item.fp.tag : '',
@@ -115,13 +147,11 @@
 
     async function getStore() {
         const root = window.__TAURITAVERN__;
-        if (!root) {
-            return null;
-        }
+        if (!root) return null;
         try {
             await (root.ready ?? window.__TAURITAVERN_MAIN_READY__);
         } catch {
-            /* 主桥未就绪也不阻断 */
+            /* 主桥未就绪不阻断 */
         }
         return root?.api?.extension?.store ?? null;
     }
@@ -141,9 +171,7 @@
         }
         try {
             const raw = localStorage.getItem(LOCAL_KEY);
-            if (raw) {
-                state = normalizeState(JSON.parse(raw));
-            }
+            if (raw) state = normalizeState(JSON.parse(raw));
         } catch {
             state = normalizeState(null);
         }
@@ -198,9 +226,6 @@
         return { type: 'text', value: rowLabel(row).slice(0, 1) };
     }
 
-    /** key → 定位信息。不存 DOM 引用，插件重渲染后按 key 重新查活节点。 */
-    let keyIndex = new Map();
-
     function menuRows() {
         const menu = document.getElementById('extensionsMenu');
         if (!menu) return [];
@@ -210,7 +235,6 @@
             if (!rows.includes(row)) rows.push(row);
         });
         return rows;
-
     }
 
     function collectEntries() {
@@ -250,111 +274,100 @@
         return matches[meta.dup] ?? matches[0] ?? null;
     }
 
-    function resolveDockItems() {
+    /** 面板里的顺序：固定的在前，其余按使用次数、再按原菜单顺序。 */
+    function sortedEntries() {
         const pinned = state.pinned.filter(key => entries.has(key));
         const rest = [...entries.values()]
             .filter(entry => !pinned.includes(entry.key))
-            .sort((a, b) => (state.usage[b.key] || 0) - (state.usage[a.key] || 0) || a.order - b.order)
-            .slice(0, Math.max(0, state.maxAuto - pinned.length));
+            .sort((a, b) => (state.usage[b.key] || 0) - (state.usage[a.key] || 0) || a.order - b.order);
         return [...pinned.map(key => entries.get(key)), ...rest];
     }
 
-    function bumpUsage(key) {
-        state.usage[key] = (state.usage[key] || 0) + 1;
-        saveState();
-        scheduleResort();
-    }
+    /* ───────────────────────── 收纳图标 ───────────────────────── */
 
-    /** 点击当下不重建底栏：被点的 chip 不能在手势中途被移除，排序延后一次。 */
-    let resortTimer = 0;
-    function scheduleResort() {
-        const rendered = [...(document.getElementById(BAR_ID)?.children ?? [])]
-            .map(chip => chip.dataset.key)
-            .filter(Boolean)
-            .join('|');
-        clearTimeout(resortTimer);
-        resortTimer = setTimeout(() => {
-            const next = resolveDockItems().map(item => item.key).join('|');
-            if (next !== rendered) renderBar();
-        }, 900);
-    }
-
-    /* ───────────────────────── 底栏 ───────────────────────── */
-
-    function ensureBar() {
-        let bar = document.getElementById(BAR_ID);
-        if (bar) return bar;
-        const form = document.getElementById('form_sheld');
-        if (!form || !form.parentElement) return null;
-
-        bar = el('div', '', '');
-        bar.id = BAR_ID;
-        bar.setAttribute('role', 'toolbar');
-        bar.setAttribute('aria-label', '底栏收纳助手');
-
-        bar.addEventListener('click', event => {
-            const chip = event.target.closest('.tt-dock-chip');
-            if (!chip) return;
-            if (chip.dataset.pick) {
-                runPick(chip.dataset.pick);
-                return;
-            }
-            if (chip.dataset.action === 'sheet') {
-                openSheet();
-                return;
-            }
-            if (chip.dataset.key) {
-                runEntry(chip.dataset.key);
-            }
-        });
-
-        form.parentElement.insertBefore(bar, form);
-        return bar;
-    }
-
-    /* ───────────────── 发送键左侧的悬浮件图标位 ───────────────── */
-
-    function ensureInline() {
-        let slot = document.getElementById(INLINE_ID);
-        if (slot) return slot;
+    function ensureTrigger() {
+        let trigger = document.getElementById(TRIGGER_ID);
+        if (trigger) return trigger;
 
         const right = document.getElementById('rightSendForm');
         if (!right) return null;
 
-        slot = el('div', '', '');
-        slot.id = INLINE_ID;
-        slot.setAttribute('role', 'group');
-        slot.setAttribute('aria-label', '收纳的悬浮件');
-        slot.addEventListener('click', event => {
-            const chip = event.target.closest('.tt-dock-inline-chip');
-            if (chip?.dataset.pick) runPick(chip.dataset.pick);
+        trigger = el('button', 'tt-dock-trigger');
+        trigger.type = 'button';
+        trigger.id = TRIGGER_ID;
+        trigger.title = '收纳';
+        trigger.setAttribute('aria-label', '收纳');
+        trigger.setAttribute('aria-haspopup', 'dialog');
+        trigger.append(el('i', 'fa-solid fa-fw fa-box-archive'));
+
+        trigger.addEventListener('click', event => {
+            event.preventDefault();
+            event.stopPropagation();
+            togglePop();
         });
-        // 放在 #send_but 之前，即小飞机左侧
-        right.insertBefore(slot, right.firstElementChild);
-        return slot;
+        // 长按图标：直接进点选收纳
+        bindLongPress(trigger, () => {
+            closePop();
+            togglePickMode(true);
+        });
+
+        right.insertBefore(trigger, right.firstElementChild);
+        return trigger;
     }
 
-    function renderInline() {
-        const slot = ensureInline();
-        if (!slot) return;
+    /* ───────────────────────── 面板 ───────────────────────── */
 
-        if (!state.picks.length) {
-            slot.replaceChildren();
-            slot.classList.add('is-empty');
-            return;
-        }
-        slot.classList.remove('is-empty');
-        slot.replaceChildren();
+    let popOpen = false;
 
-        for (const pick of state.picks) {
-            const chip = el('button', 'tt-dock-inline-chip');
-            chip.type = 'button';
-            chip.dataset.pick = pick.selector;
-            chip.title = pick.label || '悬浮件';
-            chip.append(chipGlyph({ type: pick.icon ? 'fa' : 'text', value: pick.icon || '⚙' }));
-            bindLongPress(chip, () => removePick(pick.selector));
-            slot.append(chip);
+    function togglePop() {
+        if (popOpen) closePop();
+        else openPop();
+    }
+
+    function openPop() {
+        if (!popEl) {
+            popEl = el('div', '', '');
+            popEl.id = POP_ID;
+            popEl.setAttribute('role', 'dialog');
+            popEl.setAttribute('aria-label', '收纳');
+            popEl.addEventListener('click', onPopClick);
+            document.body.append(popEl);
         }
+        popOpen = true;
+        popEl.classList.add('is-open');
+        document.getElementById(TRIGGER_ID)?.classList.add('is-active');
+        renderPop();
+        positionPop();
+        document.addEventListener('pointerdown', onDocPointerDown, true);
+    }
+
+    function closePop() {
+        popOpen = false;
+        popEl?.classList.remove('is-open');
+        document.getElementById(TRIGGER_ID)?.classList.remove('is-active');
+        document.removeEventListener('pointerdown', onDocPointerDown, true);
+    }
+
+    function onDocPointerDown(event) {
+        const target = event.target;
+        if (!(target instanceof HTMLElement)) return;
+        if (target.closest(`#${POP_ID}, #${TRIGGER_ID}`)) return;
+        closePop();
+    }
+
+    /** 贴着图标右缘、向上弹；窄屏时自动收窄，不越界。 */
+    function positionPop() {
+        if (!popEl) return;
+        const trigger = document.getElementById(TRIGGER_ID);
+        if (!trigger) return;
+        const rect = trigger.getBoundingClientRect();
+        const vw = window.innerWidth;
+        const width = Math.min(360, vw - 16);
+        let left = rect.right - width;
+        left = Math.max(8, Math.min(left, vw - width - 8));
+        popEl.style.width = `${width}px`;
+        popEl.style.left = `${Math.round(left)}px`;
+        popEl.style.bottom = `${Math.round(window.innerHeight - rect.top + 8)}px`;
     }
 
     function chipGlyph(icon) {
@@ -370,98 +383,135 @@
         return el('span', 'tt-dock-glyph', String(icon?.value || '·').slice(0, 1));
     }
 
-    function makeChip(item) {
-        const chip = el('button', 'tt-dock-chip');
-        chip.type = 'button';
+    function renderPop() {
+        if (!popEl) return;
+        popEl.replaceChildren();
+
+        const header = el('div', 'tt-dock-header');
+        const title = el('div', 'tt-dock-title', '收纳');
+        const total = entries.size + state.picks.length;
+        title.append(el('span', 'tt-dock-count', String(total)));
+        const close = el('button', 'tt-dock-close', '×');
+        close.type = 'button';
+        close.dataset.action = 'close';
+        close.title = '关闭';
+        header.append(title, close);
+
+        const body = el('div', 'tt-dock-body');
+
+        const grid = el('div', 'tt-dock-grid');
+        for (const entry of sortedEntries()) {
+            grid.append(makeCell({
+                key: entry.key,
+                label: entry.label,
+                icon: entry.icon,
+                pinned: state.pinned.includes(entry.key),
+            }));
+        }
+        if (!entries.size) {
+            grid.append(el('div', 'tt-dock-empty', '还没采集到快捷入口，等扩展菜单加载完成'));
+        }
+        body.append(section('快捷入口 · 点按执行，长按固定', grid));
+
+        if (state.picks.length) {
+            const pickGrid = el('div', 'tt-dock-grid');
+            for (const pick of state.picks) {
+                const cell = makeCell({
+                    pick,
+                    key: '',
+                    label: pick.label || '悬浮件',
+                    icon: { type: pick.icon ? 'fa' : 'text', value: pick.icon || '⚙' },
+                    pinned: true,
+                });
+                const remove = el('button', 'tt-dock-remove', '×');
+                remove.type = 'button';
+                remove.dataset.action = 'remove-pick';
+                remove.dataset.pick = pick.selector;
+                remove.title = '移出收纳并恢复显示';
+                cell.append(remove);
+                pickGrid.append(cell);
+            }
+            body.append(section('已收纳的悬浮件 · 长按可撤销', pickGrid));
+        }
+
+        const footer = el('div', 'tt-dock-footer');
+        const pickBtn = el('button', 'tt-dock-action', '＋ 收纳悬浮件');
+        pickBtn.type = 'button';
+        pickBtn.dataset.action = 'pick';
+        const reset = el('button', 'tt-dock-action', '重置排序');
+        reset.type = 'button';
+        reset.dataset.action = 'reset';
+        footer.append(pickBtn, reset);
+
+        popEl.append(header, body, footer);
+    }
+
+    function section(titleText, content) {
+        const box = el('section', 'tt-dock-section');
+        box.append(el('h4', 'tt-dock-section-title', titleText));
+        box.append(content);
+        return box;
+    }
+
+    function makeCell(item) {
+        const cell = el('button', 'tt-dock-cell');
+        cell.type = 'button';
         if (item.pick) {
-            chip.dataset.pick = item.pick.selector;
-            chip.title = item.pick.label || '悬浮件';
-            chip.append(chipGlyph({ type: item.pick.icon ? 'fa' : 'text', value: item.pick.icon || '⚙' }));
-            chip.append(el('span', 'tt-dock-label', item.pick.label || '悬浮件'));
+            cell.dataset.pick = item.pick.selector;
+            cell.title = item.pick.label || '悬浮件';
         } else {
-            chip.dataset.key = item.key;
-            chip.title = item.label;
-            chip.append(chipGlyph(item.icon));
-            chip.append(el('span', 'tt-dock-label', item.label));
-            if (state.pinned.includes(item.key)) chip.classList.add('is-pinned');
+            cell.dataset.key = item.key;
+            cell.title = item.label;
         }
-        bindLongPress(chip, () => {
-            if (item.pick) {
-                removePick(item.pick.selector);
-            } else {
-                togglePin(item.key);
-            }
+        if (item.pinned) cell.classList.add('is-pinned');
+
+        const glyph = el('div', 'tt-dock-cell-icon');
+        glyph.append(chipGlyph(item.icon));
+        const label = el('div', 'tt-dock-cell-label', item.label);
+        cell.append(glyph, label);
+
+        bindLongPress(cell, () => {
+            if (item.pick) removePick(item.pick.selector);
+            else if (item.key) togglePin(item.key);
         });
-        return chip;
+        return cell;
     }
 
-    function renderBar() {
-        const bar = ensureBar();
-        if (!bar) return;
-        bar.replaceChildren();
-        bar.classList.toggle('is-min', !state.enabled);
+    function onPopClick(event) {
+        const target = event.target;
+        if (!(target instanceof HTMLElement)) return;
+        const actionEl = target.closest('[data-action]');
+        const action = actionEl?.dataset.action;
 
-        if (state.enabled) {
-            for (const item of resolveDockItems()) {
-                bar.append(makeChip(item));
-            }
+        if (action === 'close') {
+            closePop();
+            return;
         }
-
-        // 停用时也保留这一个把手，否则没有办法再打开面板恢复
-        const more = el('button', 'tt-dock-chip is-more');
-        more.type = 'button';
-        more.dataset.action = 'sheet';
-        more.title = '全部快捷入口';
-        more.append(el('i', 'fa-solid fa-fw fa-ellipsis'));
-        more.append(el('span', 'tt-dock-label', state.enabled ? '全部' : '收纳'));
-        bar.append(more);
-    }
-
-    function bindLongPress(node, handler) {
-        let timer = 0;
-        let fired = false;
-        let startX = 0;
-        let startY = 0;
-
-        const cancel = () => clearTimeout(timer);
-
-        node.addEventListener('pointerdown', event => {
-            if (event.pointerType === 'mouse' && event.button !== 0) return;
-            fired = false;
-            startX = event.clientX;
-            startY = event.clientY;
-            cancel();
-            timer = setTimeout(() => {
-                fired = true;
-                handler();
-            }, LONG_PRESS_MS);
-        });
-        node.addEventListener('pointermove', event => {
-            if (Math.abs(event.clientX - startX) > 8 || Math.abs(event.clientY - startY) > 8) cancel();
-        });
-        node.addEventListener('pointerup', cancel);
-        node.addEventListener('pointercancel', cancel);
-        node.addEventListener('pointerleave', cancel);
-        node.addEventListener('click', event => {
-            if (!fired) return;
-            fired = false;
-            event.preventDefault();
+        if (action === 'remove-pick') {
             event.stopPropagation();
-        }, true);
-    }
-
-    function togglePin(key) {
-        const index = state.pinned.indexOf(key);
-        if (index >= 0) {
-            state.pinned.splice(index, 1);
-            toast('已取消固定');
-        } else {
-            state.pinned.push(key);
-            toast('已固定到底栏');
+            removePick(actionEl.dataset.pick);
+            return;
         }
-        saveState();
-        renderBar();
-        if (sheetEl) renderSheet();
+        if (action === 'pick') {
+            closePop();
+            togglePickMode(true);
+            return;
+        }
+        if (action === 'reset') {
+            state.pinned = [];
+            state.usage = {};
+            saveState();
+            renderPop();
+            positionPop();
+            toast('已重置排序');
+            return;
+        }
+
+        const cell = target.closest('.tt-dock-cell');
+        if (!cell) return;
+        if (cell.dataset.pick) runPick(cell.dataset.pick);
+        else if (cell.dataset.key) runEntry(cell.dataset.key);
+        closePop();
     }
 
     /* ───────────────────────── 执行 ───────────────────────── */
@@ -477,7 +527,8 @@
             return;
         }
         node.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window }));
-        bumpUsage(key);
+        state.usage[key] = (state.usage[key] || 0) + 1;
+        saveState();
     }
 
     function runPick(selector) {
@@ -500,13 +551,12 @@
             const direct = document.querySelector(pick.selector);
             if (direct) return direct;
         } catch {
-            /* 选择器语法失效，落到指纹 */
+            /* 选择器失效，落到指纹 */
         }
         const fp = pick.fp;
         if (!fp?.tag) return null;
         const candidates = [...document.querySelectorAll(fp.tag)];
         return candidates.find(node => {
-            if (node.closest(`#${INLINE_ID}`)) return false;
             if (fp.classes.length && !fp.classes.every(name => node.classList.contains(name))) return false;
             if (fp.text) {
                 const text = (node.textContent || '').replace(/\s+/gu, ' ').trim();
@@ -514,6 +564,20 @@
             }
             return true;
         }) ?? null;
+    }
+
+    function togglePin(key) {
+        const index = state.pinned.indexOf(key);
+        if (index >= 0) {
+            state.pinned.splice(index, 1);
+            toast('已取消固定');
+        } else {
+            state.pinned.push(key);
+            toast('已固定到最前');
+        }
+        saveState();
+        renderPop();
+        positionPop();
     }
 
     /* ───────────────────────── 点选收纳 ───────────────────────── */
@@ -563,8 +627,8 @@
         state.picks = state.picks.filter(pick => pick.selector !== selector);
         applyPicks();
         saveState();
-        renderInline();
-        if (sheetEl) renderSheet();
+        renderPop();
+        positionPop();
         toast('已移出收纳，恢复显示');
     }
 
@@ -575,10 +639,11 @@
         document.documentElement.classList.toggle('tt-dock-picking', picking);
 
         if (picking) {
+            closePop();
             pickHintEl = el('div', '', '');
             pickHintEl.id = HINT_ID;
             const text = el('span', '', '点一下要收纳的悬浮按钮');
-            const cancel = el('button', 'tt-dock-chip', '取消');
+            const cancel = el('button', 'tt-dock-action', '取消');
             cancel.type = 'button';
             cancel.addEventListener('click', event => {
                 event.stopPropagation();
@@ -597,7 +662,7 @@
     function onPickClick(event) {
         const target = event.target;
         if (!(target instanceof HTMLElement)) return;
-        if (target.closest(`#${BAR_ID}, #${INLINE_ID}, #${SHEET_ID}, #${HINT_ID}`)) return;
+        if (target.closest(`#${TRIGGER_ID}, #${POP_ID}, #${HINT_ID}`)) return;
         if (target === document.body || target === document.documentElement) return;
 
         event.preventDefault();
@@ -611,7 +676,6 @@
         const iconToken = [...(target.querySelector('i')?.classList ?? [])]
             .find(name => name.startsWith('fa-') && !/^fa-(fw|solid|regular|brands)$/u.test(name)) || '';
 
-        // 指纹只取稳定部分：标签名、前几个 class、短文本
         const text = (target.textContent || '').replace(/\s+/gu, ' ').trim().slice(0, 12);
         const fp = {
             tag: target.tagName.toLowerCase(),
@@ -625,190 +689,26 @@
             state.picks.push({ selector, label, icon: iconToken, fp });
             applyPicks();
             saveState(true);
-            renderInline();
+            if (popOpen) {
+                renderPop();
+                positionPop();
+            }
             toast(`已收纳「${label}」`);
         }
         togglePickMode(false);
     }
 
-    /* ───────────────────────── 面板 ───────────────────────── */
-
-    function openSheet() {
-        if (!sheetEl) {
-            sheetEl = el('div', '', '');
-            sheetEl.id = SHEET_ID;
-            sheetEl.addEventListener('click', onSheetClick);
-            document.body.append(sheetEl);
-        }
-        sheetEl.classList.add('is-open');
-        renderSheet();
-    }
-
-    function closeSheet() {
-        sheetEl?.classList.remove('is-open');
-    }
-
-    function renderSheet() {
-        if (!sheetEl || !sheetEl.classList.contains('is-open')) return;
-        sheetEl.replaceChildren();
-
-        const backdrop = el('div', 'tt-dock-backdrop');
-        backdrop.dataset.action = 'close';
-
-        const panel = el('div', 'tt-dock-panel');
-
-        const header = el('div', 'tt-dock-header');
-        const title = el('div', 'tt-dock-title', '快捷入口');
-        const count = el('span', 'tt-dock-count', `${entries.size}`);
-        title.append(count);
-        const close = el('button', 'tt-dock-chip', '关闭');
-        close.type = 'button';
-        close.dataset.action = 'close';
-        header.append(title, close);
-
-        const body = el('div', 'tt-dock-body');
-
-        const grid = el('div', 'tt-dock-grid');
-        for (const entry of [...entries.values()]) {
-            grid.append(makeSheetCell({
-                key: entry.key,
-                label: entry.label,
-                icon: entry.icon,
-                pinned: state.pinned.includes(entry.key),
-            }));
-        }
-        if (!entries.size) {
-            grid.append(el('div', 'tt-dock-empty', '还没采集到快捷入口，先等扩展菜单加载完成'));
-        }
-        body.append(section('快捷入口 · 点按执行，长按固定', grid));
-
-        if (state.picks.length) {
-            const pickGrid = el('div', 'tt-dock-grid');
-            for (const pick of state.picks) {
-                const cell = makeSheetCell({
-                    pick,
-                    key: '',
-                    label: pick.label || '悬浮件',
-                    icon: { type: pick.icon ? 'fa' : 'text', value: pick.icon || '⚙' },
-                    pinned: true,
-                });
-                const remove = el('button', 'tt-dock-remove', '×');
-                remove.type = 'button';
-                remove.dataset.action = 'remove-pick';
-                remove.dataset.pick = pick.selector;
-                remove.title = '移出底栏并恢复显示';
-                cell.append(remove);
-                pickGrid.append(cell);
-            }
-            body.append(section('已收纳的悬浮件 · 长按或无 × 可撤销', pickGrid));
-        }
-
-        const footer = el('div', 'tt-dock-footer');
-        const pickBtn = el('button', 'tt-dock-action', '＋ 点选收纳悬浮件');
-        pickBtn.type = 'button';
-        pickBtn.dataset.action = 'pick';
-        const toggle = el('button', 'tt-dock-action', state.enabled ? '停用底栏' : '启用底栏');
-        toggle.type = 'button';
-        toggle.dataset.action = 'toggle';
-        const reset = el('button', 'tt-dock-action', '重置固定');
-        reset.type = 'button';
-        reset.dataset.action = 'reset';
-        footer.append(pickBtn, toggle, reset);
-
-        panel.append(header, body, footer);
-        sheetEl.append(backdrop, panel);
-    }
-
-    function section(titleText, content) {
-        const box = el('section', 'tt-dock-section');
-        box.append(el('h4', 'tt-dock-section-title', titleText));
-        box.append(content);
-        return box;
-    }
-
-    function makeSheetCell(item) {
-        const cell = el('button', 'tt-dock-cell');
-        cell.type = 'button';
-        if (item.pick) {
-            cell.dataset.pick = item.pick.selector;
-            cell.title = item.pick.label || '悬浮件';
-        } else {
-            cell.dataset.key = item.key;
-            cell.title = item.label;
-        }
-        if (item.pinned) cell.classList.add('is-pinned');
-
-        const glyph = el('div', 'tt-dock-cell-icon');
-        glyph.append(chipGlyph(item.icon));
-        const label = el('div', 'tt-dock-cell-label', item.label);
-        cell.append(glyph, label);
-
-        bindLongPress(cell, () => {
-            if (item.pick) {
-                removePick(item.pick.selector);
-            } else if (item.key) {
-                togglePin(item.key);
-            }
-        });
-        return cell;
-    }
-
-    function onSheetClick(event) {
-        const target = event.target;
-        if (!(target instanceof HTMLElement)) return;
-        const action = target.closest('[data-action]')?.dataset.action;
-        if (action === 'close') {
-            closeSheet();
-            return;
-        }
-        if (action === 'remove-pick') {
-            event.stopPropagation();
-            removePick(target.closest('[data-action="remove-pick"]').dataset.pick);
-            return;
-        }
-        if (action === 'pick') {
-            closeSheet();
-            togglePickMode(true);
-            return;
-        }
-        if (action === 'toggle') {
-            state.enabled = !state.enabled;
-            saveState();
-            renderBar();
-            renderSheet();
-            return;
-        }
-        if (action === 'reset') {
-            state.pinned = [];
-            state.usage = {};
-            saveState();
-            renderBar();
-            renderSheet();
-            toast('已重置');
-            return;
-        }
-
-        const cell = target.closest('.tt-dock-cell');
-        if (!cell) return;
-        if (cell.dataset.pick) {
-            runPick(cell.dataset.pick);
-        } else if (cell.dataset.key) {
-            runEntry(cell.dataset.key);
-        }
-        closeSheet();
-    }
-
     /* ───────────────────────── 刷新 ───────────────────────── */
 
     function refresh() {
-        if (!document.getElementById('form_sheld')) {
-            return;
-        }
+        if (!document.getElementById('form_sheld')) return;
         entries = collectEntries();
         applyPicks();
-        renderBar();
-        renderInline();
-        if (sheetEl?.classList.contains('is-open')) renderSheet();
+        ensureTrigger();
+        if (popOpen) {
+            renderPop();
+            positionPop();
+        }
     }
 
     function scheduleRefresh() {
@@ -835,22 +735,22 @@
         started = true;
 
         await loadState();
-        ensureBar();
-        ensureInline();
+        ensureTrigger();
         refresh();
         watchMenu();
         applyPicks();
 
-        // 输入框/表单在移动端会隐藏，底栏跟着一起收，避免占掉键盘空间
-        const chat = document.getElementById('chat');
-        if (chat) {
-            const sync = () => document.getElementById(BAR_ID)?.classList.toggle('is-typing', chat.hasAttribute('data-tt-text-focus'));
-            new MutationObserver(sync).observe(chat, { attributes: true, attributeFilter: ['data-tt-text-focus'] });
-        }
-
-        // 旋转、窗口变化时重排（TT 会派发 tt-window-changed）
-        window.addEventListener('tt-window-changed', scheduleRefresh);
-        window.addEventListener('resize', scheduleRefresh);
+        window.addEventListener('tt-window-changed', () => {
+            scheduleRefresh();
+            if (popOpen) positionPop();
+        });
+        window.addEventListener('resize', () => {
+            scheduleRefresh();
+            if (popOpen) positionPop();
+        });
+        document.addEventListener('keydown', event => {
+            if (event.key === 'Escape') closePop();
+        });
     }
 
     if (document.readyState === 'loading') {
