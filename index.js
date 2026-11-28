@@ -801,17 +801,14 @@
             cell.title = item.label;
         }
         if (item.add) cell.classList.add('is-add');
-        if (item.pick) bindLongPress(cell, () => diagnosePick(item.pick));
 
         const glyph = el('div', 'tt-dock-cell-icon');
         glyph.append(chipGlyph(item.icon));
         const label = el('div', 'tt-dock-cell-label', item.label);
         cell.append(glyph, label);
 
-        bindLongPress(cell, () => {
-            if (item.pick) removePick(item.pick);
-            else if (item.key) removeEntry(item.key);
-        });
+        // 只留一个长按：报诊断，绝不在这里删记录（删记录会把控件当场放回去）
+        if (item.pick) bindLongPress(cell, () => diagnosePick(item.pick));
         return cell;
     }
 
@@ -1668,6 +1665,8 @@
                 covered.add(wrap);
             }
         }
+        for (const pick of state.picks) watchPickSubtree(pick);
+
         // 3) 收尾：没人负责的隐藏一律撤销，别让某个控件被"藏了但记录没了"卡死
         releaseOrphans(covered);
     }
@@ -1726,7 +1725,12 @@
         const state2 = targets.length
             ? (targets.some(node => !isVisuallyHidden(node)) ? '仍可见' : '已隐藏')
             : '没找到节点';
-        toast(`「${pick.label}」${state2}｜命中 ${targets.length}｜${pick.selector}${pick.wrap ? `｜宿主 ${pick.wrap}` : ''}｜${detail}`);
+        const wrapNodes = safeQueryAll(pick.wrap);
+        const wrapState = wrapNodes.map(node => {
+            const style = styleOf(node);
+            return `${style?.display || '?'}/${style?.visibility || '?'}/${style?.opacity || '?'}`;
+        }).join(',');
+        toast(`「${pick.label}」${state2}｜命中 ${targets.length}｜${pick.selector}${pick.wrap ? `｜宿主 ${pick.wrap} [${wrapState || '无'}]` : '｜无宿主'}｜${detail}`);
     }
 
     function confirmHidden(pick) {
@@ -1741,6 +1745,7 @@
                 pick.selector = cssPath(stray.node);
                 pick.fp = fingerprint(stray.node);
                 pick.key = stray.key;
+                pick.wrap = floatingHostOf(stray.node) || pick.wrap;
                 applyPicks();
                 saveState(true);
                 toast(`已对准「${pick.label}」真正的那个球`);
@@ -1763,6 +1768,106 @@
             }
         }
         toast(`「${pick.label}」会把自己改回可见，可能藏不干净`);
+    }
+
+    /** 每条记录自己的子树观察器：球被插件原地重建时立刻补隐藏，不用等看门狗。 */
+    const pickWatches = new Map();
+
+    function watchPickSubtree(pick) {
+        const node = resolvePick(pick);
+        const target = safeQuery(pick.wrap) || node?.parentElement || null;
+        if (!target) return;
+        const cur = pickWatches.get(pick.key);
+        if (cur && cur.target === target && cur.target.isConnected) return;
+        cur?.observer.disconnect();
+        const observer = new MutationObserver(records => {
+            if (!state.picks.includes(pick)) {
+                observer.disconnect();
+                pickWatches.delete(pick.key);
+                return;
+            }
+            // 插件把球拆了重建时，新节点外形可能已经不符合"悬浮件"的特征，
+            // 靠几何扫描是找不回来的；这里直接按名字认人，认到就当场藏。
+            for (const record of records) {
+                for (const added of record.addedNodes || []) {
+                    const node = added.nodeType === 1 ? added : null;
+                    if (node) absorbRebuild(pick, node);
+                }
+            }
+            hidePickNow(pick);
+        });
+        observer.observe(target, { childList: true, subtree: true });
+        pickWatches.set(pick.key, { observer, target });
+    }
+
+    function labelMatches(pick, node) {
+        const name = String(pick.label || '').replace(/\s+/g, '');
+        if (name) {
+            const text = String(node.textContent || '').replace(/\s+/g, '');
+            if (text.includes(name)) return true;
+            const aria = String(node.getAttribute?.('aria-label') || node.getAttribute?.('title') || '').replace(/\s+/g, '');
+            if (aria && aria.includes(name)) return true;
+        }
+        const fp = pick.fp || {};
+        if (node.id && fp.tag && node.tagName.toLowerCase() === String(fp.tag).toLowerCase()) return true;
+        return false;
+    }
+
+    /** 重建出来的那份：先藏它自己，再把它所在的小悬浮层一起藏掉（层会一直活着）。 */
+    function absorbRebuild(pick, node) {
+        const self = labelMatches(pick, node) ? node : Array.from(node.querySelectorAll?.('*') || []).slice(0, 60).find(child => labelMatches(pick, child));
+        if (!self) return false;
+        if (!isProtectedChrome(self)) inlineHide(self);
+        const wrap = floatingHostOf(self) || (() => {
+            const parent = self.parentElement;
+            if (!parent || parent === document.body) return '';
+            const pos = effectivePosition(parent, styleOf(parent));
+            if (pos !== 'fixed' && pos !== 'absolute') return '';
+            const { w, h } = boxSize(parent);
+            if (w > 520 || h > 520) return '';
+            return cssPath(parent);
+        })();
+        if (wrap) {
+            pick.wrap = wrap;
+            for (const host of safeQueryAll(wrap)) if (!isProtectedChrome(host)) inlineHide(host);
+        }
+        return true;
+    }
+
+    const strayTimers = new Map();
+
+    function hideTargetsQuick(pick) {
+        for (const target of hideTargetsOf(pick)) {
+            if (!isProtectedChrome(target)) inlineHide(target);
+        }
+        for (const wrap of safeQueryAll(pick.wrap)) {
+            if (!isProtectedChrome(wrap)) inlineHide(wrap);
+        }
+    }
+
+    function hidePickNow(pick) {
+        hideTargetsQuick(pick);
+        if (strayTimers.has(pick.key)) return;
+        // 重活（全页扫同名候选）先压 150ms，避免插件动画期间反复扫
+        strayTimers.set(pick.key, setTimeout(() => {
+            strayTimers.delete(pick.key);
+            rescueStray(pick);
+        }, 150));
+    }
+
+    function rescueStray(pick) {
+        if (!state.picks.includes(pick)) return;
+        const targets = hideTargetsOf(pick);
+        const stillVisible = targets.some(node => !isVisuallyHidden(node));
+        if (targets.length && !stillVisible) return;   // 已经藏住了，不必再找
+        const stray = allCandidates().find(cand => coup(cand, pick, targets));
+        if (!stray) return;
+        pick.selector = cssPath(stray.node);
+        pick.fp = fingerprint(stray.node);
+        pick.wrap = floatingHostOf(stray.node) || pick.wrap;
+        hideTargetsQuick(pick);
+        watchPickSubtree(pick);
+        saveState(true);
     }
 
     /** 同名、可见、又不在我们已处理范围内的候选。 */

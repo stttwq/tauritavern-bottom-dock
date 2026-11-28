@@ -435,6 +435,72 @@ w5.eval(fs.readFileSync(indexPath, 'utf8'));
 await tick(2600);
 log('34. retarget to the visible twin:', '| selector:', JSON.parse(w5.localStorage.getItem('tt-bottom-dock:state')||'{}').picks?.[0]?.selector,
   '| real:', `"${real5.style.display}"`, `"${real5.style.visibility}"`);
+// 插件在自己的容器里重建那颗球：不能等整页刷新，必须当场补隐藏
+const w6 = new Window({ url: 'http://localhost/' });
+const d6 = w6.document;
+d6.body.innerHTML = `
+<div id="sheld">
+  <div id="chat"></div>
+  <div id="form_sheld">
+    <div id="send_form"><div id="leftSendForm"></div><div id="send_textarea"></div><div id="rightSendForm"><div id="send_but"></div></div></div>
+  </div>
+</div>
+<div id="extensionsMenu" style="display:none;"><div class="list-group-item"><span>同步面板</span></div></div>
+<div id="phone-layer" style="position:absolute;left:300px;top:280px;width:60px;height:60px;">
+  <div id="ball-1" style="position:absolute;width:48px;height:48px;right:0;top:0;">斗罗小手机</div>
+</div>`;
+const layer6 = d6.getElementById('phone-layer');
+const ball1 = d6.getElementById('ball-1');
+const rect6 = () => ({ left: 320, top: 300, right: 368, bottom: 348, width: 48, height: 48, x: 320, y: 300 });
+ball1.getBoundingClientRect = rect6;
+layer6.getBoundingClientRect = () => ({ left: 300, top: 280, right: 360, bottom: 340, width: 60, height: 60, x: 300, y: 280 });
+w6.localStorage.setItem('tt-bottom-dock:state', JSON.stringify({
+  added: [],
+  picks: [{ key: 'id:ball-1', label: '斗罗小手机', icon: '', mode: 'css', selector: '#ball-1', fp: { tag: 'div', classes: [], text: '斗罗小手机' } }],
+}));
+w6.eval(fs.readFileSync(indexPath, 'utf8'));
+await tick(1400);
+const ball2 = d6.createElement('div');
+ball2.id = 'ball-2';
+ball2.setAttribute('style', 'position:absolute;width:48px;height:48px;right:0;top:0;');
+ball2.textContent = '斗罗小手机';
+ball2.getBoundingClientRect = rect6;
+ball1.remove();                       // 插件把旧球拆了，原地换了颗新的
+layer6.append(ball2);
+await tick(400);
+const hidden35 = [ball2, layer6].some(node => node.style.display === 'none' || node.style.visibility === 'hidden');
+log('35. ball rebuilt inside host re-hidden:', hidden35,
+  '| ball:', `"${ball2.style.display}/${ball2.style.visibility}"`,
+  '| host:', `"${layer6.style.display}/${layer6.style.visibility}"`);
+
+// 长按收纳格只报诊断，不许把记录删掉（删记录 = 控件当场被放回去）
+const w7 = new Window({ url: 'http://localhost/' });
+const d7 = w7.document;
+d7.body.innerHTML = `
+<div id="sheld">
+  <div id="chat"></div>
+  <div id="form_sheld">
+    <div id="send_form"><div id="leftSendForm"></div><div id="send_textarea"></div><div id="rightSendForm"><div id="send_but"></div></div></div>
+  </div>
+</div>
+<div id="extensionsMenu" style="display:none;"><div class="list-group-item"><span>同步面板</span></div></div>
+<div id="press-ball" style="position:fixed;width:48px;height:48px;right:20px;top:200px;">斗罗小手机</div>`;
+const pressBall = d7.getElementById('press-ball');
+pressBall.getBoundingClientRect = () => ({ left: 320, top: 200, right: 368, bottom: 248, width: 48, height: 48, x: 320, y: 200 });
+w7.localStorage.setItem('tt-bottom-dock:state', JSON.stringify({
+  added: [],
+  picks: [{ key: 'id:press-ball', label: '斗罗小手机', icon: '', mode: 'css', selector: '#press-ball', fp: { tag: 'div', classes: [], text: '斗罗小手机' } }],
+}));
+w7.eval(fs.readFileSync(indexPath, 'utf8'));
+await tick(1400);
+const cell7 = d7.querySelector('#tt-dock-pop .tt-dock-cell');
+const ptr7 = (type) => cell7?.dispatchEvent(new w7.PointerEvent(type, { bubbles: true, clientX: 10, clientY: 10 }));
+ptr7('pointerdown');
+await tick(900);
+ptr7('pointerup');
+await tick(300);
+const picks7 = JSON.parse(w7.localStorage.getItem('tt-bottom-dock:state') || '{}').picks || [];
+log('36. long press keeps the record:', '| picks:', picks7.length, '| ball display:', `"${pressBall.style.display}"`);
 log('DONE3');
 
 // 冒烟跑完后主动退出：happy-dom 内部定时器不会自己释放
