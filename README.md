@@ -50,12 +50,15 @@ https://github.com/stttwq/tauritavern-bottom-dock
 
 1. **球在 Shadow DOM 里**：外层只是宿主，真按钮在 `shadowRoot` 内，对着宿主点 `click` 没有任何反应。→ 0.5.0 起扫描会穿透开放 Shadow DOM，点的时候按完整手指序列打到里面的 `button`。
 2. **宿主挂在 `<html>` 下**：不在 `body` 里，旧版只扫 `body` 所以永远看不到（两三事 `#tmt-fab-host` 就是这种）。→ 0.5.0 覆盖 `document.documentElement` 和 `#sheld`。
-3. **透明 fixed 壳 + absolute 球**：满屏 `pointer-events:none` 的挂载层里放一个 `position:absolute` 的球，旧版因为"壳太大"直接跳过、也不往下看。→ 0.5.0 遇到这种壳会往下钻，把里面的球收进来（只藏球，壳不动）。
-4. **只监听 `pointerdown`/`mousedown`**：只派发 `click` 收进去也点不动。→ 0.5.0 派发 `pointerdown → mousedown → pointerup → mouseup → click` 完整序列，并临时把 `setPointerCapture` 换成空函数（Vue/React 的球在合成 PointerEvent 上会抛 `NotFoundError`）。
-5. **`pointer-events: none` 且没有任何子级**：事件直接穿过去，点选拿不到它。→ 用「添加 → 页面悬浮层」扫。
-6. **在 iframe 里**：跨文档，扩展只能管主文档。→ 无法收纳，这是硬边界。
+3. **贴在输入框上的胶囊**（「创意工坊」「TRANS-AM 控制台」这类）：在 `#form_sheld` 里，旧版为了不误收发送键，把整块输入区跳过了，所以既扫不到也点不到。→ 0.6.0 增加「输入区按钮」扫描，点选模式也能收页面上的小控件；发送键、三横菜单、魔棒、继续这些核心控件永远不收。
+4. **透明 fixed 壳 + absolute 球**：满屏 `pointer-events:none` 的挂载层里放一个 `position:absolute` 的球，旧版因为"壳太大"直接跳过、也不往下看。→ 0.5.0 遇到这种壳会往下钻，把里面的球收进来（只藏球，壳不动）。
+5. **只监听 `pointerdown`/`mousedown`**：只派发 `click` 收进去也点不动。→ 0.5.0 派发完整序列，并临时把 `setPointerCapture` 换成空函数。
+6. **`pointer-events: none` 且没有任何子级**：事件直接穿过去，点选拿不到它。→ 用「添加 → 页面悬浮层」扫。
+7. **在 iframe 里**：跨文档，扩展只能管主文档。→ 无法收纳，这是硬边界。
 
-点选模式下如果点到了页面空白，会按坐标反查最近的悬浮件；查不到提示「这里没有可收纳的悬浮件」，不会乱收。
+点选模式下如果点到了页面空白，会按坐标反查最近的悬浮件；查不到提示「这里没有可收纳的控件」，不会乱收。
+
+注意：被收纳的按钮如果是**正常排版里的行内元素**（不是浮层），藏起来之后它原来占的那块位置会空着，周围按钮不会自动补位——这是原样保留布局的结果，不是 bug。
 
 ## 从 st-mate 学到的几点
 
@@ -107,3 +110,4 @@ https://github.com/stttwq/tauritavern-bottom-dock
 - 0.3.0：取消底栏条，单个图标 + 弹出面板
 - 0.4.0：**默认空、手动添加**；收纳后从魔棒菜单隐藏、放回恢复；新增「页面悬浮层」扫描兜底；点击改用原生 `click()`
 - 0.5.0：穿透 Shadow DOM、`<html>` 下宿主与透明 fixed 壳；点击改完整指针序列；Shadow 里改用内联隐藏（document 级 CSS 打不进去）；顺手修掉收纳格取值是对象导致点了没反应的问题
+- 0.6.0：新增「输入区按钮」扫描（创意工坊这类贴在输入框上的胶囊），点选模式可收任意小控件；核心控件（发送 / 三横 / 魔棒 / 继续）保护

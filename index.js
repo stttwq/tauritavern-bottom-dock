@@ -695,8 +695,8 @@
         }
         out.push(section('魔棒菜单 · 点一下收进来', grid, '收进来的项会从魔棒菜单里隐藏'));
 
-        // 兜底：扫描页面上挂着的悬浮件，处理点选点不到的情况（含 Shadow DOM 里的球）
-        const floating = floatingCandidates();
+        // 兜底：扫描页面上挂着的悬浮件与输入区按钮
+        const floating = allCandidates();
         const floatGrid = el('div', 'tt-dock-grid');
         for (const cand of floating) {
             if (state.picks.some(item => item.key === cand.key)) continue;
@@ -709,9 +709,9 @@
             floatGrid.append(cell);
         }
         if (!floatGrid.children.length) {
-            floatGrid.append(el('div', 'tt-dock-empty', '没扫描到未收纳的悬浮件'));
+            floatGrid.append(el('div', 'tt-dock-empty', '没扫描到未收纳的悬浮件 / 输入区按钮'));
         }
-        out.push(section('页面悬浮层 · 点一下收进来', floatGrid, '含 Shadow DOM 里的球；点选模式点不到的可以从这里挑'));
+        out.push(section('页面悬浮层与输入区 · 点一下收进来', floatGrid, '含 Shadow DOM 里的球、贴在输入框上的胶囊'));
 
         return out;
     }
@@ -896,7 +896,7 @@
         const direct = safeQuery(pick.selector);
         if (direct) return direct;
 
-        const cands = floatingCandidates();
+        const cands = allCandidates();
         const byKey = cands.find(cand => cand.key === pick.key);
         if (byKey) return byKey.node;
 
@@ -1212,6 +1212,97 @@
         return found;
     }
 
+    /* ───────────────────────── 输入区 / 页面小控件 ───────────────────────── */
+
+    // 这些是酒馆的核心控件，收进去会把发送、菜单这类基本操作弄没，一律不碰
+    const CORE_CONTROL_IDS = new Set([
+        'send_but', 'mes_stop', 'send_textarea', 'options_button', 'extensionsMenu',
+        'extensionsMenuButton', 'leftSendForm', 'rightSendForm', 'send_form', 'form_sheld',
+        'sheld', 'chat', 'top-bar', 'top-settings-holder', 'left-nav-panel', 'right-nav-panel',
+        'stscript_continue', 'stscript_impersonate',
+        TRIGGER_ID, POP_ID, HINT_ID, TOAST_ID,
+    ]);
+
+    function noDescend(node) {
+        if (!node?.tagName) return true;
+        if (IGNORED_TAGS.has(node.tagName.toUpperCase())) return true;
+        if (node.classList?.contains('mes')) return true;
+        return ['chat', 'extensionsMenu', 'top-bar', 'top-settings-holder', 'left-nav-panel',
+            'right-nav-panel', 'movingDivs'].includes(node.id);
+    }
+
+    function isCoreControl(node) {
+        const id = String(node.id || '');
+        if (CORE_CONTROL_IDS.has(id) || id.startsWith('tt-dock')) return true;
+        // 三横、魔棒、发送键内部的一切都不算可收
+        if (node.closest?.(`#send_but, #mes_stop, #options_button, #extensionsMenu, #stscript_continue`)) return true;
+        return false;
+    }
+
+    /** 像"一个可点的按钮"：button/a/role=button，或有 onclick / tabindex / cursor:pointer，且尺寸不大。 */
+    function isSmallControl(node) {
+        if (!node?.tagName) return false;
+        const tag = node.tagName.toUpperCase();
+        if (IGNORED_TAGS.has(tag) || tag === 'BODY' || tag === 'HTML' || tag === 'HEAD') return false;
+        const clickable = isControl(node)
+            || typeof node.onclick === 'function'
+            || node.getAttribute?.('tabindex') !== null
+            || String(node.style?.cursor || '').toLowerCase() === 'pointer';
+        if (!clickable) return false;
+        const { w, h } = boxSize(node);
+        if (w < 16 || h < 16) return false;
+        const vw = window.innerWidth || 400;
+        return w <= Math.min(420, Math.round(vw * 0.85)) && h <= 320;
+    }
+
+    /** 输入区（#sheld 内、#chat 之外）挂着的胶囊 / 按钮，比如「创意工坊」这种贴在输入框上的。 */
+    function inlineCandidates() {
+        const out = [];
+        const seenNodes = new Set();
+
+        const consider = (node) => {
+            if (!node?.tagName || seenNodes.has(node)) return;
+            if (noDescend(node) || isCoreControl(node) || blockedFloating(node)) return;
+            if (node.dataset?.ttDockHidden === '1') return;
+            if (isHiddenNow(node)) return;
+            if (!isSmallControl(node)) return;
+            seenNodes.add(node);
+            out.push({
+                node,
+                key: floatingKey(node, null),
+                label: floatingLabel(node),
+                icon: floatingIcon(node),
+                shadowHost: null,
+            });
+        };
+
+        const walk = (root, depth) => {
+            if (!root?.children || depth > 4) return;
+            for (const child of Array.from(root.children)) {
+                if (!child?.tagName) continue;
+                if (noDescend(child)) continue;
+                consider(child);
+                walk(child, depth + 1);
+            }
+        };
+
+        const sheld = document.getElementById('sheld');
+        if (sheld) walk(sheld, 0);
+        return out;
+    }
+
+    /** 悬浮件 + 输入区按钮，按节点去重。 */
+    function allCandidates() {
+        const out = [];
+        const seenNodes = new Set();
+        for (const cand of [...floatingCandidates(), ...inlineCandidates()]) {
+            if (seenNodes.has(cand.node)) continue;
+            seenNodes.add(cand.node);
+            out.push(cand);
+        }
+        return out;
+    }
+
     /* ───────────────────────── 收纳与恢复 ───────────────────────── */
 
     const inlineHidden = new WeakMap();
@@ -1343,17 +1434,21 @@
                 }
             }
         } else {
-            toast('这里没有可收纳的悬浮件');
+            toast('这里没有可收纳的控件（发送、菜单这类核心按钮不收）');
         }
         togglePickMode(false);
     }
 
     function candidateFromEvent(event) {
         const path = typeof event.composedPath === 'function' ? event.composedPath() : [event.target];
+        const inline = [];
+
         for (const node of path) {
             if (!(node instanceof HTMLElement)) continue;
             if (IGNORED_TAGS.has(node.tagName.toUpperCase())) continue;
-            if (blockedFloating(node)) continue;
+            if (blockedFloating(node) || isCoreControl(node)) continue;
+            if (node.closest?.('#chat')) continue;   // 聊天区里的按钮不动
+
             const info = inspectFloating(node, { allowAbsolute: true });
             if (info) return info;
             if (node.shadowRoot?.children) {
@@ -1372,6 +1467,19 @@
                 scanShadow(node.shadowRoot);
                 if (found.length) return found[0];
             }
+            // 输入区 / 页面上的小胶囊也认，排在候选里（离点击点最近的那个优先）
+            if (isSmallControl(node)) inline.push(node);
+        }
+
+        if (inline.length) {
+            const node = inline[inline.length - 1];
+            return {
+                node,
+                key: floatingKey(node, null),
+                label: floatingLabel(node),
+                icon: floatingIcon(node),
+                shadowHost: null,
+            };
         }
         return fixedAtPoint(event.clientX, event.clientY);
     }
