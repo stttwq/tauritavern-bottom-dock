@@ -48,13 +48,23 @@ https://github.com/stttwq/tauritavern-bottom-dock
 
 按出现频率排：
 
-1. **`pointer-events: none`**：事件直接穿过去，点选拿不到它。→ 用「添加 → 页面悬浮层」扫出来挑。
-2. **被别的浮层盖住**：点选拿到的是上面那层。→ 同上，或先收掉挡路的那个。
-3. **在 iframe / Shadow DOM 里**：跨文档拿不到，扩展只能管主文档。→ 无法收纳，这是硬边界。
-4. **靠 `pointerdown`/`mousedown` 而不是 `click` 触发**：收纳后点格子不会有反应。→ 可以收，但点不动。
-5. **本身就是表单控件（滑块、下拉、输入框）**：它不是"动作"，收进去没有意义。
+1. **球在 Shadow DOM 里**：外层只是宿主，真按钮在 `shadowRoot` 内，对着宿主点 `click` 没有任何反应。→ 0.5.0 起扫描会穿透开放 Shadow DOM，点的时候按完整手指序列打到里面的 `button`。
+2. **宿主挂在 `<html>` 下**：不在 `body` 里，旧版只扫 `body` 所以永远看不到（两三事 `#tmt-fab-host` 就是这种）。→ 0.5.0 覆盖 `document.documentElement` 和 `#sheld`。
+3. **透明 fixed 壳 + absolute 球**：满屏 `pointer-events:none` 的挂载层里放一个 `position:absolute` 的球，旧版因为"壳太大"直接跳过、也不往下看。→ 0.5.0 遇到这种壳会往下钻，把里面的球收进来（只藏球，壳不动）。
+4. **只监听 `pointerdown`/`mousedown`**：只派发 `click` 收进去也点不动。→ 0.5.0 派发 `pointerdown → mousedown → pointerup → mouseup → click` 完整序列，并临时把 `setPointerCapture` 换成空函数（Vue/React 的球在合成 PointerEvent 上会抛 `NotFoundError`）。
+5. **`pointer-events: none` 且没有任何子级**：事件直接穿过去，点选拿不到它。→ 用「添加 → 页面悬浮层」扫。
+6. **在 iframe 里**：跨文档，扩展只能管主文档。→ 无法收纳，这是硬边界。
 
-点选模式下如果点到了页面空白，扩展会按坐标反查最近的固定定位元件；查不到会提示「这里没有可收纳的悬浮层」，不会乱收。
+点选模式下如果点到了页面空白，会按坐标反查最近的悬浮件；查不到提示「这里没有可收纳的悬浮件」，不会乱收。
+
+## 从 st-mate 学到的几点
+
+这版的扫描和点击逻辑参考了 [st-mate](https://github.com/ayan-atelier/st-mate) 的悬浮件收纳实现，几处关键结论：
+
+- **深度扫描要穿透开口 Shadow DOM**，且只往下钻 5 层——再深就是球自己的内部结构了
+- **宿主和球要分开对待**：能整块藏宿主的就藏宿主；宿主里还挂面板的（柏宝书 / 柏宝绘那种 `*-app-host`）只能藏里面的球，否则会把面板一起藏掉
+- **点之前先把节点临时"复活"**：`display` 恢复正常但保持 `visibility:hidden` + `pointer-events:none`，布局和事件都在，又不会闪一下；点完再重新藏回去
+- **点球之前把坐标对齐**（普通 light DOM 的球可以把它的锚点挪到收纳图标旁边，让弹出的面板贴着图标），Shadow 内部的球不要动它的坐标，否则会破坏它自己的位置记忆
 
 ## 它是怎么实现的
 
@@ -96,3 +106,4 @@ https://github.com/stttwq/tauritavern-bottom-dock
 - 0.2.0：悬浮件改到发送键左侧
 - 0.3.0：取消底栏条，单个图标 + 弹出面板
 - 0.4.0：**默认空、手动添加**；收纳后从魔棒菜单隐藏、放回恢复；新增「页面悬浮层」扫描兜底；点击改用原生 `click()`
+- 0.5.0：穿透 Shadow DOM、`<html>` 下宿主与透明 fixed 壳；点击改完整指针序列；Shadow 里改用内联隐藏（document 级 CSS 打不进去）；顺手修掉收纳格取值是对象导致点了没反应的问题

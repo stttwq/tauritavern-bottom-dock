@@ -88,6 +88,139 @@
         }
     }
 
+    const IGNORED_TAGS = new Set([
+        'SCRIPT', 'STYLE', 'TEMPLATE', 'LINK', 'META', 'INPUT',
+        'DIALOG', 'SVG', 'CANVAS', 'IFRAME', 'VIDEO', 'AUDIO',
+    ]);
+
+    /** 元素当前是否被隐藏（自己收起来的不算，它只是被我们藏了，仍然可用）。 */
+    function isHiddenNow(node) {
+        if (!node?.tagName) return true;
+        if (node.hidden === true || node.hasAttribute?.('hidden')) return true;
+        if (String(node.getAttribute?.('aria-hidden') || '').toLowerCase() === 'true') return true;
+        if (node.dataset?.ttDockHidden === '1') return false;
+        const cls = node.classList;
+        if (cls?.contains?.('displayNone') || cls?.contains?.('hidden') || cls?.contains?.('qr--hidden')) return true;
+        const inlineDisplay = String(node.style?.display || '').trim().toLowerCase();
+        if (inlineDisplay === 'none') return true;
+        if (String(node.style?.visibility || '').trim().toLowerCase() === 'hidden') return true;
+        return false;
+    }
+
+    /** 深度优先遍历，可选穿透开放 Shadow DOM。visit 返回 false 表示不再往下走。 */
+    function walkDeep(rootNode, visit, { includeShadow = false, maxDepth = 6 } = {}) {
+        const step = (parent, depth) => {
+            if (!parent || depth > maxDepth) return;
+            if (includeShadow && parent.shadowRoot?.children) step(parent.shadowRoot, depth + 1);
+            const children = parent.children ? Array.from(parent.children) : [];
+            for (const child of children) {
+                if (!child?.tagName) continue;
+                if (visit(child, depth) === false) continue;
+                step(child, depth + 1);
+            }
+        };
+        step(rootNode, 0);
+    }
+
+    function isControl(node) {
+        if (!node?.tagName) return false;
+        const tag = node.tagName.toUpperCase();
+        if (tag === 'BUTTON' || tag === 'A') return true;
+        const role = String(node.getAttribute?.('role') || '').toLowerCase();
+        if (role === 'button' || role === 'menuitem') return true;
+        const cls = node.classList;
+        return Boolean(
+            cls?.contains?.('menu_button')
+            || cls?.contains?.('interactable')
+            || cls?.contains?.('qr--button'),
+        );
+    }
+
+    /**
+     * 找出真正绑了处理器的元素。
+     * 开放 Shadow Host（千千结 #qqj-fab-host、两三事 #tmt-fab-host 这类）外层只是个壳，
+     * 事件绑在 shadowRoot 里的 button 上，对着壳点 click 什么都不会发生。
+     */
+    function primaryControl(node) {
+        if (node?.shadowRoot?.children) {
+            const found = [];
+            walkDeep(node.shadowRoot, sub => {
+                if (isHiddenNow(sub)) return false;
+                if (isControl(sub)) {
+                    found.push(sub);
+                    return false;
+                }
+                return true;
+            }, { includeShadow: true, maxDepth: 4 });
+            if (found.length) {
+                return found.find(item => item.tagName === 'BUTTON') || found[0];
+            }
+        }
+        if (isControl(node)) return node;
+        const inner = [];
+        walkDeep(node, sub => {
+            if (isHiddenNow(sub)) return false;
+            if (isControl(sub)) {
+                inner.push(sub);
+                return false;
+            }
+            return true;
+        }, { includeShadow: true, maxDepth: 3 });
+        return inner.length === 1 ? inner[0] : node;
+    }
+
+    /**
+     * 完整的手指点击序列。只派发 click 会漏掉监听 pointerdown / mousedown 的悬浮球，
+     * 而 Vue / React 写的球在合成 PointerEvent 上会调 setPointerCapture 抛 NotFoundError，所以先把它换成空函数。
+     */
+    function dispatchTap(target) {
+        if (!target?.dispatchEvent) return false;
+        const rect = typeof target.getBoundingClientRect === 'function' ? target.getBoundingClientRect() : null;
+        const x = rect && rect.width ? Math.round(rect.left + rect.width / 2) : 0;
+        const y = rect && rect.height ? Math.round(rect.top + rect.height / 2) : 0;
+
+        const owns = (name) => Object.prototype.hasOwnProperty.call(target, name);
+        const ownsSet = owns('setPointerCapture');
+        const ownsRel = owns('releasePointerCapture');
+        const prevSet = target.setPointerCapture;
+        const prevRel = target.releasePointerCapture;
+        try {
+            target.setPointerCapture = () => {};
+            target.releasePointerCapture = () => {};
+        } catch {
+            /* 只读属性，忽略 */
+        }
+
+        const fire = (Ctor, type, extra) => {
+            if (typeof Ctor !== 'function') return;
+            try {
+                target.dispatchEvent(new Ctor(type, {
+                    bubbles: true, cancelable: true, composed: true, ...extra,
+                }));
+            } catch {
+                /* 单个事件失败不影响后续 */
+            }
+        };
+        const point = { clientX: x, clientY: y };
+        fire(window.PointerEvent, 'pointerdown', { ...point, button: 0, buttons: 1, isPrimary: true, pointerId: 1, pointerType: 'touch' });
+        fire(window.MouseEvent, 'mousedown', { ...point, button: 0, buttons: 1 });
+        fire(window.PointerEvent, 'pointerup', { ...point, button: 0, buttons: 0, isPrimary: true, pointerId: 1, pointerType: 'touch' });
+        fire(window.MouseEvent, 'mouseup', { ...point, button: 0, buttons: 0 });
+        try {
+            target.click?.();
+        } catch {
+            /* 忽略 */
+        }
+
+        try {
+            if (ownsSet) target.setPointerCapture = prevSet; else delete target.setPointerCapture;
+            if (ownsRel) target.releasePointerCapture = prevRel; else delete target.releasePointerCapture;
+        } catch {
+            /* 忽略 */
+        }
+        return true;
+    }
+
     function bindLongPress(node, handler) {
         let timer = 0;
         let fired = false;
@@ -140,21 +273,37 @@
         }
         if (Array.isArray(value.picks)) {
             next.picks = value.picks
-                .filter(item => item && typeof item.selector === 'string' && item.selector.trim())
-                .map(item => ({
-                    selector: String(item.selector),
-                    label: typeof item.label === 'string' ? item.label : '',
-                    icon: typeof item.icon === 'string' ? item.icon : '',
-                    fp: item.fp && typeof item.fp === 'object'
-                        ? {
-                            tag: typeof item.fp.tag === 'string' ? item.fp.tag : '',
-                            classes: Array.isArray(item.fp.classes)
-                                ? item.fp.classes.filter(name => typeof name === 'string').slice(0, 4)
-                                : [],
-                            text: typeof item.fp.text === 'string' ? item.fp.text.slice(0, 16) : '',
-                        }
-                        : null,
-                }));
+                .map(item => {
+                    if (!item || typeof item !== 'object') return null;
+                    const selector = typeof item.selector === 'string' ? item.selector.trim() : '';
+                    const hostSelector = typeof item.hostSelector === 'string' ? item.hostSelector.trim() : '';
+                    const key = typeof item.key === 'string' && item.key.trim()
+                        ? item.key.trim()
+                        : (hostSelector ? `shadow:${hostSelector}` : `sel:${selector}`);
+                    if (!key) return null;
+                    return {
+                        key,
+                        label: typeof item.label === 'string' ? item.label.slice(0, 12) : '',
+                        icon: typeof item.icon === 'string' ? item.icon : '',
+                        mode: item.mode === 'shadow' || item.mode === 'inline' || item.mode === 'css'
+                            ? item.mode
+                            : (hostSelector ? 'shadow' : 'css'),
+                        selector,
+                        hostSelector,
+                        innerSelector: typeof item.innerSelector === 'string' ? item.innerSelector : '',
+                        hideInner: Boolean(item.hideInner),
+                        fp: item.fp && typeof item.fp === 'object'
+                            ? {
+                                tag: typeof item.fp.tag === 'string' ? item.fp.tag : '',
+                                classes: Array.isArray(item.fp.classes)
+                                    ? item.fp.classes.filter(name => typeof name === 'string').slice(0, 4)
+                                    : [],
+                                text: typeof item.fp.text === 'string' ? item.fp.text.slice(0, 16) : '',
+                            }
+                            : null,
+                    };
+                })
+                .filter(Boolean);
         }
         return next;
     }
@@ -519,11 +668,11 @@
             const grid = el('div', 'tt-dock-grid');
             for (const pick of state.picks) {
                 const cell = makeCell({
-                    pick,
+                    pick: pick.key,
                     label: pick.label || '悬浮件',
                     icon: { type: pick.icon ? 'fa' : 'text', value: pick.icon || '⚙' },
                 });
-                cell.append(removeButton({ pick: pick.selector }));
+                cell.append(removeButton({ pick: pick.key }));
                 grid.append(cell);
             }
             out.push(section('悬浮件 · 点按执行，× 恢复显示', grid));
@@ -546,24 +695,23 @@
         }
         out.push(section('魔棒菜单 · 点一下收进来', grid, '收进来的项会从魔棒菜单里隐藏'));
 
-        // 兜底：扫描页面上固定定位的小元件，处理点选点不到的情况
+        // 兜底：扫描页面上挂着的悬浮件，处理点选点不到的情况（含 Shadow DOM 里的球）
         const floating = floatingCandidates();
         const floatGrid = el('div', 'tt-dock-grid');
-        for (const node of floating) {
-            const pick = pickFromNode(node);
-            if (!pick || state.picks.some(item => item.selector === pick.selector)) continue;
+        for (const cand of floating) {
+            if (state.picks.some(item => item.key === cand.key)) continue;
             const cell = makeCell({
-                label: describeNode(node),
-                icon: { type: 'text', value: '◻' },
-                floating: node,
+                label: cand.label,
+                icon: { type: cand.icon ? 'fa' : 'text', value: cand.icon || '◻' },
+                candidate: cand,
             });
-            cell.title = pick.selector;
+            cell.title = cand.key;
             floatGrid.append(cell);
         }
         if (!floatGrid.children.length) {
-            floatGrid.append(el('div', 'tt-dock-empty', '没扫描到未收纳的悬浮层'));
+            floatGrid.append(el('div', 'tt-dock-empty', '没扫描到未收纳的悬浮件'));
         }
-        out.push(section('页面悬浮层 · 点一下收进来', floatGrid, '点选模式点不到的东西，可以直接从这里挑'));
+        out.push(section('页面悬浮层 · 点一下收进来', floatGrid, '含 Shadow DOM 里的球；点选模式点不到的可以从这里挑'));
 
         return out;
     }
@@ -585,9 +733,9 @@
         if (item.pick) {
             cell.dataset.pick = item.pick;
             cell.title = item.label;
-        } else if (item.floating) {
+        } else if (item.candidate) {
             cell.dataset.floating = '1';
-            cell.__node = item.floating;
+            cell.__cand = item.candidate;
         } else if (item.key) {
             cell.dataset.key = item.key;
             cell.title = item.label;
@@ -644,8 +792,8 @@
         const cell = target.closest('.tt-dock-cell');
         if (!cell) return;
 
-        if (cell.__node) {
-            const pick = pickFromNode(cell.__node);
+        if (cell.__cand) {
+            const pick = pickFromCandidate(cell.__cand);
             if (pick) addPick(pick);
             renderPop();
             positionPop();
@@ -684,38 +832,111 @@
         saveState();
     }
 
-    function runPick(selector) {
-        const pick = state.picks.find(item => item.selector === selector);
+    function runPick(key) {
+        const pick = state.picks.find(item => item.key === key);
         if (!pick) {
             toast('这条收纳记录已经失效');
             return;
         }
-        const node = queryPick(pick);
+        const node = resolvePick(pick);
         if (!node) {
             toast('这个悬浮件已经不在页面上，长按可放回');
             return;
         }
-        fireClick(node);
+        const hideTarget = hideTargetOf(pick) || node;
+        const restore = revealForClick(hideTarget);
+        try {
+            dispatchTap(primaryControl(node));
+        } finally {
+            setTimeout(restore, 420);
+        }
     }
 
-    function queryPick(pick) {
-        try {
-            const direct = document.querySelector(pick.selector);
-            if (direct) return direct;
-        } catch {
-            /* 选择器失效，落到指纹 */
+    /** 实际要藏/要临时放出来的节点：Shadow 模式可能藏宿主，也可能只藏里面的球。 */
+    function hideTargetOf(pick) {
+        if (pick.mode !== 'shadow') return resolvePick(pick);
+        const host = safeQuery(pick.hostSelector);
+        if (!host) return resolvePick(pick);
+        if (pick.hideInner) {
+            return safeShadowQuery(host.shadowRoot, pick.innerSelector) || resolvePick(pick);
         }
-        const fp = pick.fp;
-        if (!fp?.tag) return null;
-        const candidates = [...document.querySelectorAll(fp.tag)];
-        return candidates.find(node => {
-            if (fp.classes.length && !fp.classes.every(name => node.classList.contains(name))) return false;
-            if (fp.text) {
-                const text = (node.textContent || '').replace(/\s+/gu, ' ').trim();
-                if (!text.includes(fp.text)) return false;
+        return host;
+    }
+
+    function safeQuery(selector) {
+        if (!selector) return null;
+        try {
+            return document.querySelector(selector);
+        } catch {
+            return null;
+        }
+    }
+
+    function safeShadowQuery(root, selector) {
+        if (!root || !selector) return null;
+        try {
+            return root.querySelector(selector);
+        } catch {
+            return null;
+        }
+    }
+
+    /** 按记录找回节点：选择器 → Shadow 宿主 + 内路径 → 指纹 → 重新扫描按 key 匹配。 */
+    function resolvePick(pick) {
+        if (!pick) return null;
+        if (pick.mode === 'shadow') {
+            const host = safeQuery(pick.hostSelector);
+            if (host?.shadowRoot) {
+                const inner = safeShadowQuery(host.shadowRoot, pick.innerSelector)
+                    || safeShadowQuery(host.shadowRoot, pick.selector)
+                    || primaryControl(host);
+                if (inner) return inner;
             }
-            return true;
-        }) ?? null;
+        }
+        const direct = safeQuery(pick.selector);
+        if (direct) return direct;
+
+        const cands = floatingCandidates();
+        const byKey = cands.find(cand => cand.key === pick.key);
+        if (byKey) return byKey.node;
+
+        const fp = pick.fp;
+        if (fp?.tag) {
+            for (const cand of cands) {
+                const node = cand.node;
+                if (node.tagName.toLowerCase() !== fp.tag) continue;
+                if (fp.classes.length && !fp.classes.every(name => node.classList.contains(name))) continue;
+                if (fp.text && !(node.textContent || '').includes(fp.text)) continue;
+                return node;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * 点之前先把节点临时"复活"：display 恢复，但保持 visibility:hidden + pointer-events:none，
+     * 这样布局在、事件在，但不会闪一下。之后由 applyPicks() 重新隐藏。
+     */
+    function revealForClick(node) {
+        const saved = {
+            display: [node.style.getPropertyValue('display'), node.style.getPropertyPriority('display')],
+            visibility: [node.style.getPropertyValue('visibility'), node.style.getPropertyPriority('visibility')],
+            pointerEvents: [node.style.getPropertyValue('pointer-events'), node.style.getPropertyPriority('pointer-events')],
+        };
+        node.style.setProperty('display', 'block', 'important');
+        node.style.setProperty('visibility', 'hidden', 'important');
+        node.style.setProperty('pointer-events', 'none', 'important');
+
+        let done = false;
+        return () => {
+            if (done) return;
+            done = true;
+            for (const [prop, value] of Object.entries(saved)) {
+                node.style.removeProperty(prop);
+                if (value[0]) node.style.setProperty(prop, value[0], value[1] || '');
+            }
+            applyPicks();
+        };
     }
 
     /* ───────────────────────── 点选收纳 ───────────────────────── */
@@ -745,92 +966,310 @@
         return parts.join(' > ');
     }
 
-    function pickFromNode(node) {
-        if (!(node instanceof HTMLElement)) return null;
-        const selector = cssPath(node);
-        if (!selector) return null;
-        const raw = (node.getAttribute('aria-label') || node.getAttribute('title') || node.textContent || '')
-            .replace(/\s+/gu, ' ')
-            .trim();
-        const label = (raw || nodeTagName(node)).slice(0, 10);
-        const icon = [...(node.querySelector('i')?.classList ?? [])]
-            .find(name => name.startsWith('fa-') && !/^fa-(fw|solid|regular|brands)$/u.test(name)) || '';
-        const text = (node.textContent || '').replace(/\s+/gu, ' ').trim().slice(0, 12);
-        return {
-            selector,
-            label,
-            icon,
-            fp: {
-                tag: node.tagName.toLowerCase(),
-                classes: [...node.classList].filter(name => !RANDOM_ID.test(name)).slice(0, 3),
-                text,
-            },
-        };
+    function cleanText(node) {
+        return String(node.textContent || '').replace(/\s+/gu, ' ').trim();
     }
 
+    function stableClasses(node) {
+        return [...node.classList]
+            .filter(name => /^[A-Za-z][\w-]*$/u.test(name) && !RANDOM_ID.test(name))
+            .slice(0, 3);
+    }
+
+    function floatingIcon(node) {
+        const glyph = node.querySelector ? node.querySelector('i, svg') : null;
+        return [...(glyph?.classList ?? [])]
+            .find(name => name.startsWith('fa-') && !/^fa-(fw|solid|regular|brands)$/u.test(name)) || '';
+    }
+
+    const KNOWN_HOST_LABELS = {
+        'bbs-app-host': '柏宝书',
+        'bbi-app-host': '柏宝绘',
+        'qqj-fab-host': '千千结',
+        'tmt-fab-host': '两三事',
+        'tmt-card-fab-host': '两三事·随卡',
+    };
+
+    /** 这些宿主的 Shadow DOM 里还有面板/画布，整块藏掉会把面板一起藏了，只能藏里面的球。 */
+    const PANEL_HOST_IDS = new Set(['bbs-app-host', 'bbi-app-host']);
+
     function nodeTagName(node) {
-        const cls = [...node.classList].filter(name => !RANDOM_ID.test(name))[0];
+        const cls = stableClasses(node)[0];
         return cls ? `${node.tagName.toLowerCase()}.${cls}` : node.tagName.toLowerCase();
     }
 
-    function describeNode(node) {
-        const raw = (node.getAttribute('aria-label') || node.getAttribute('title') || node.textContent || '')
-            .replace(/\s+/gu, ' ')
-            .trim();
-        return (raw ? raw.slice(0, 10) : nodeTagName(node)).slice(0, 10);
+    function floatingLabel(node, shadowHost) {
+        const raw = node.getAttribute?.('aria-label') || node.getAttribute?.('title') || cleanText(node);
+        const trimmed = String(raw || '').trim();
+        if (trimmed) return trimmed.slice(0, 10);
+        const known = KNOWN_HOST_LABELS[node.id] || (shadowHost ? KNOWN_HOST_LABELS[shadowHost.id] : '');
+        if (known) return known;
+        return (node.id || shadowHost?.id || nodeTagName(node)).slice(0, 10);
     }
 
-    /** 页面上固定定位、尺寸像按钮的元件。用来兜住点选点不到的悬浮层。 */
-    function floatingCandidates() {
-        const out = [];
-        const skipInside = `#${TRIGGER_ID}, #${POP_ID}, #${HINT_ID}, #extensionsMenu, #top-bar, #form_sheld`;
+    /** 浮层指纹：选择器失效时按 标签 + 稳定 class + 短文本 找回。 */
+    function fingerprint(node) {
+        return {
+            tag: node.tagName.toLowerCase(),
+            classes: stableClasses(node),
+            text: cleanText(node).slice(0, 16),
+        };
+    }
 
-        for (const node of document.body.querySelectorAll('*')) {
-            if (!(node instanceof HTMLElement)) continue;
-            if (node.id.startsWith('tt-dock')) continue;
-            if (node.closest(skipInside)) continue;
-            let style;
-            try {
-                style = getComputedStyle(node);
-            } catch {
-                continue;
-            }
-            if (style.position !== 'fixed') continue;
-            if (style.display === 'none' || style.visibility === 'hidden') continue;
-            // 计算值可能为空串（取不到），空串按"可见"处理，不要当成 0
-            const opacity = style.opacity === '' || style.opacity == null ? 1 : Number(style.opacity);
-            if (!Number.isFinite(opacity) || opacity === 0) continue;
-            const rect = node.getBoundingClientRect();
-            if (rect.width < 16 || rect.height < 16) continue;
-            if (rect.width > 280 || rect.height > 380) continue;
-            // 只留最深的那个：父级包着子级时，点击要落到真正带处理器的子级
-            for (let i = out.length - 1; i >= 0; i -= 1) {
-                if (out[i].contains(node)) out.splice(i, 1);
-            }
-            if (out.some(other => node.contains(other))) continue;
-            out.push(node);
+    function pickFromCandidate(cand) {
+        if (!cand?.node) return null;
+        const node = cand.node;
+        const shadowHost = cand.shadowHost || null;
+        const base = {
+            key: cand.key,
+            label: cand.label || '悬浮件',
+            icon: cand.icon || '',
+            fp: fingerprint(node),
+        };
+        if (shadowHost) {
+            // Shadow 内部：document 级 CSS 打不进去（样式隔离），只能记宿主 + 内部路径，靠内联隐藏
+            return {
+                ...base,
+                mode: 'shadow',
+                selector: '',
+                hostSelector: cssPath(shadowHost),
+                innerSelector: cssPath(node),
+                hideInner: Boolean(cand.hideInner),
+            };
         }
-        return out;
+        return { ...base, mode: 'css', selector: cssPath(node) };
+    }
+
+    /* ───────────────────────── 悬浮件扫描 ───────────────────────── */
+
+    const FLOAT_SKIP_IDS = new Set([
+        'sheld', 'chat', 'form_sheld', 'send_form', 'leftSendForm', 'rightSendForm', 'send_textarea',
+        'top-bar', 'top-settings-holder', 'extensionsMenu', 'options', 'movingDivs',
+        'toast-container', 'loader', 'left-nav-panel', 'right-nav-panel',
+        'character_popup', 'world_popup',
+        TRIGGER_ID, POP_ID, HINT_ID, TOAST_ID,
+    ]);
+    const FLOAT_SKIP_CLASSES = ['popup', 'drawer', 'drawer-content', 'toast', 'modal-mask', 'list-group'];
+
+    function blockedFloating(node) {
+        const id = String(node.id || '');
+        if (FLOAT_SKIP_IDS.has(id) || id.startsWith('tt-dock')) return true;
+        const role = String(node.getAttribute?.('role') || '').toLowerCase();
+        if (role === 'dialog' || role === 'alertdialog') return true;
+        if (String(node.getAttribute?.('aria-modal') || '').toLowerCase() === 'true') return true;
+        return FLOAT_SKIP_CLASSES.some(name => node.classList?.contains?.(name));
+    }
+
+    function styleOf(node) {
+        try {
+            return getComputedStyle(node);
+        } catch {
+            return null;
+        }
+    }
+
+    function effectivePosition(node, style) {
+        const inline = String(node.style?.position || '').trim().toLowerCase();
+        if (inline) return inline;
+        return String(style?.position || '').trim().toLowerCase();
+    }
+
+    function boxSize(node) {
+        let w = Number(node.offsetWidth) || 0;
+        let h = Number(node.offsetHeight) || 0;
+        if (!w || !h) {
+            const rect = node.getBoundingClientRect?.();
+            if (rect) {
+                w = w || rect.width;
+                h = h || rect.height;
+            }
+        }
+        if (!w) w = parseFloat(String(node.style?.width || '')) || 0;
+        if (!h) h = parseFloat(String(node.style?.height || '')) || 0;
+        return { w, h };
+    }
+
+    /** 悬浮球 / 小方块 / 横条胶囊 / 竖条胶囊；大面板和模态框一律不收。 */
+    function floatingGeometry(node) {
+        const { w, h } = boxSize(node);
+        if (w < 16 || h < 16) return false;
+        const vw = Math.max(320, Number(window.visualViewport?.width || window.innerWidth || 1200));
+        const vh = Math.max(480, Number(window.visualViewport?.height || window.innerHeight || 800));
+        if (w <= 148 && h <= 148) return true;
+        if (w <= Math.min(340, Math.round(vw * 0.72)) && h <= 76) return true;
+        if (w <= 76 && h <= Math.min(260, Math.round(vh * 0.48))) return true;
+        return false;
+    }
+
+    function coversViewport(node) {
+        const rect = node.getBoundingClientRect?.();
+        if (!rect) return false;
+        const vw = window.innerWidth || 400;
+        const vh = window.innerHeight || 800;
+        return rect.width >= vw * 0.9 && rect.height >= vh * 0.9;
+    }
+
+    function floatingKey(node, shadowHost) {
+        const id = String(node.id || '').trim();
+        if (id && /^[A-Za-z][\w-]*$/u.test(id) && !RANDOM_ID.test(id)) return `id:${id.slice(0, 120)}`;
+        const cls = stableClasses(node).slice().sort().join('.');
+        const text = String(
+            node.getAttribute?.('aria-label') || node.getAttribute?.('title') || cleanText(node) || '',
+        ).replace(/\s+/gu, '').slice(0, 16);
+        const inner = `sig:${node.tagName.toLowerCase()}|${cls}|${text}`.slice(0, 150);
+        if (shadowHost) {
+            const hostId = String(shadowHost.id || '').trim();
+            const hostKey = hostId && !RANDOM_ID.test(hostId)
+                ? `id:${hostId.slice(0, 60)}`
+                : `tag:${shadowHost.tagName.toLowerCase()}`;
+            return `shadow:${hostKey}::${inner}`.slice(0, 210);
+        }
+        return inner;
+    }
+
+    function inspectFloating(node, { allowAbsolute = false, shadowHost = null } = {}) {
+        if (!node?.tagName) return null;
+        const tag = node.tagName.toUpperCase();
+        if (IGNORED_TAGS.has(tag) || tag === 'HEAD' || tag === 'BODY') return null;
+        if (tag === 'HEADER' || tag === 'NAV' || tag === 'FOOTER') return null;
+        if (blockedFloating(node)) return null;
+        if (node.dataset?.ttDockHidden === '1') return null;   // 已经被我们收起来了
+        if (isHiddenNow(node)) return null;
+
+        const style = styleOf(node);
+        const pos = effectivePosition(node, style);
+        if (pos !== 'fixed' && !(allowAbsolute && pos === 'absolute')) return null;
+
+        // pointer-events:none 的壳本身点不到，但当它是透明的 fixed 壳时会继续往下找真正的球
+        const pe = String(node.style?.pointerEvents || style?.pointerEvents || '').trim().toLowerCase();
+        if (pe === 'none') return null;
+
+        const opacity = style?.opacity;
+        if (opacity !== '' && opacity != null && Number(opacity) === 0) return null;
+
+        if (!floatingGeometry(node)) return null;
+
+        const key = floatingKey(node, shadowHost);
+        if (!key) return null;
+        return {
+            node,
+            key,
+            label: floatingLabel(node, shadowHost),
+            icon: floatingIcon(node),
+            shadowHost,
+            // Shadow 里的球：默认连宿主一起藏（壳就是球本身）；带面板的宿主只藏球
+            hideInner: Boolean(shadowHost) && PANEL_HOST_IDS.has(String(shadowHost.id || '')),
+        };
+    }
+
+    /**
+     * 扫描页面上挂着的悬浮件。
+     * - 穿透开放 Shadow DOM（千千结 / 两三事 / 柏宝书这类球在 shadowRoot 里）
+     * - 穿透透明 fixed 壳（pointer-events:none / 零尺寸 / 满屏），壳里 absolute 的球也算
+     * - 覆盖 <html> 下挂载的宿主（两三事 #tmt-fab-host 不在 body 里）
+     * - 扫描 #sheld 的额外子元素
+     */
+    function floatingCandidates() {
+        const found = [];
+        const seenKeys = new Set();
+        const push = info => {
+            if (!info || seenKeys.has(info.key)) return;
+            seenKeys.add(info.key);
+            found.push(info);
+        };
+
+        const scan = (container, depth, shadowHost, insideShell) => {
+            if (!container?.children || depth > 5) return;
+            for (const child of Array.from(container.children)) {
+                if (!child?.tagName) continue;
+                const tag = child.tagName.toUpperCase();
+                if (IGNORED_TAGS.has(tag) || tag === 'HEAD' || tag === 'BODY') continue;
+                if (blockedFloating(child)) continue;
+
+                const info = inspectFloating(child, { allowAbsolute: insideShell, shadowHost });
+                if (info) {
+                    push(info);
+                    continue;   // 命中的球，内部不再拆成候选
+                }
+
+                const style = styleOf(child);
+                const pos = effectivePosition(child, style);
+                const { w, h } = boxSize(child);
+                const pe = String(child.style?.pointerEvents || style?.pointerEvents || '').trim().toLowerCase();
+                const shell = pos === 'fixed' && (pe === 'none' || (w === 0 && h === 0) || coversViewport(child));
+                const next = insideShell || shell;
+
+                if (child.shadowRoot?.children) scan(child.shadowRoot, depth + 1, shadowHost || child, next);
+                if (child.children?.length) scan(child, depth + 1, shadowHost, next);
+            }
+        };
+
+        scan(document.body, 0, null, false);
+        if (document.documentElement?.children) scan(document.documentElement, 0, null, false);
+        const sheld = document.getElementById('sheld');
+        if (sheld) scan(sheld, 0, null, false);
+
+        return found;
+    }
+
+    /* ───────────────────────── 收纳与恢复 ───────────────────────── */
+
+    const inlineHidden = new WeakMap();
+
+    function inlineHide(node) {
+        if (!node?.style) return;
+        if (!inlineHidden.has(node)) {
+            inlineHidden.set(node, {
+                display: [node.style.getPropertyValue('display'), node.style.getPropertyPriority('display')],
+                pointerEvents: [node.style.getPropertyValue('pointer-events'), node.style.getPropertyPriority('pointer-events')],
+            });
+        }
+        node.dataset.ttDockHidden = '1';
+        node.style.setProperty('display', 'none', 'important');
+    }
+
+    function inlineShow(node) {
+        if (!node?.style) return;
+        const saved = inlineHidden.get(node);
+        if (saved) {
+            for (const [prop, value] of Object.entries(saved)) {
+                node.style.removeProperty(prop);
+                if (value[0]) node.style.setProperty(prop, value[0], value[1] || '');
+            }
+            inlineHidden.delete(node);
+        } else {
+            node.style.removeProperty('display');
+        }
+        delete node.dataset.ttDockHidden;
     }
 
     function applyPicks() {
+        // 1) CSS 规则：light DOM 的稳定选择器，插件重建节点后也能命中
         let style = document.getElementById(HIDE_STYLE_ID);
-        if (!state.picks.length) {
+        const rules = state.picks
+            .filter(pick => pick.mode !== 'shadow' && pick.selector)
+            .map(pick => `${pick.selector}{display:none !important;}`);
+        if (rules.length) {
+            if (!style) {
+                style = el('style', '', '');
+                style.id = HIDE_STYLE_ID;
+                document.head.append(style);
+            }
+            style.textContent = rules.join('\n');
+        } else {
             style?.remove();
-            return;
         }
-        if (!style) {
-            style = el('style', '', '');
-            style.id = HIDE_STYLE_ID;
-            document.head.append(style);
+
+        // 2) 内联：Shadow 内部 document 级 CSS 打不进去，只能直接改节点
+        for (const pick of state.picks) {
+            const target = hideTargetOf(pick);
+            if (target) inlineHide(target);
         }
-        style.textContent = state.picks
-            .map(pick => `${pick.selector}{display:none !important;}`)
-            .join('\n');
     }
 
     function addPick(pick) {
-        if (state.picks.some(item => item.selector === pick.selector)) {
+        if (!pick) return;
+        if (state.picks.some(item => item.key === pick.key)) {
             toast('已经收纳过了');
             return;
         }
@@ -840,8 +1279,13 @@
         toast(`已收纳「${pick.label}」`);
     }
 
-    function removePick(selector) {
-        state.picks = state.picks.filter(pick => pick.selector !== selector);
+    function removePick(key) {
+        const pick = state.picks.find(item => item.key === key);
+        if (pick) {
+            const target = hideTargetOf(pick);
+            if (target) inlineShow(target);
+        }
+        state.picks = state.picks.filter(item => item.key !== key);
         applyPicks();
         saveState();
         renderPop();
@@ -876,7 +1320,10 @@
         }
     }
 
-    /** 点选时优先用事件目标；目标是 body 或点不到（pointer-events:none）时，按坐标找固定层。 */
+    /**
+     * 点选：先沿 composedPath 往上找悬浮件（这样 Shadow DOM 里的球也能摸到宿主），
+     * 点到空白再按坐标找命中的固定层。
+     */
     function onPickClick(event) {
         const target = event.target;
         if (!(target instanceof HTMLElement)) return;
@@ -885,49 +1332,62 @@
         event.preventDefault();
         event.stopPropagation();
 
-        let node = target;
-        if (node === document.body || node === document.documentElement || node.id === 'sheld' || node.id === 'chat') {
-            node = fixedAtPoint(event.clientX, event.clientY) || node;
-        }
-        if (node === document.body || node === document.documentElement) {
-            toast('这里没有可收纳的悬浮层');
-            togglePickMode(false);
-            return;
-        }
-
-        const pick = pickFromNode(node);
-        if (pick) {
-            addPick(pick);
-            if (popOpen) {
-                renderPop();
-                positionPop();
+        const cand = candidateFromEvent(event);
+        if (cand) {
+            const pick = pickFromCandidate(cand);
+            if (pick) {
+                addPick(pick);
+                if (popOpen) {
+                    renderPop();
+                    positionPop();
+                }
             }
         } else {
-            toast('这个元素没法收纳');
+            toast('这里没有可收纳的悬浮件');
         }
         togglePickMode(false);
     }
 
-    function fixedAtPoint(x, y) {
-        const stack = typeof document.elementsFromPoint === 'function'
-            ? (document.elementsFromPoint(x, y) || [])
-            : [];
-        for (const node of stack) {
+    function candidateFromEvent(event) {
+        const path = typeof event.composedPath === 'function' ? event.composedPath() : [event.target];
+        for (const node of path) {
             if (!(node instanceof HTMLElement)) continue;
-            if (node.closest(`#${TRIGGER_ID}, #${POP_ID}, #${HINT_ID}`)) continue;
-            if (getComputedStyle(node).position === 'fixed') return node;
+            if (IGNORED_TAGS.has(node.tagName.toUpperCase())) continue;
+            if (blockedFloating(node)) continue;
+            const info = inspectFloating(node, { allowAbsolute: true });
+            if (info) return info;
+            if (node.shadowRoot?.children) {
+                const host = node;
+                const found = [];
+                const scanShadow = (parent) => {
+                    for (const child of Array.from(parent.children ?? [])) {
+                        const hit = inspectFloating(child, { allowAbsolute: true, shadowHost: host });
+                        if (hit) {
+                            found.push(hit);
+                            continue;
+                        }
+                        if (child.children?.length) scanShadow(child);
+                    }
+                };
+                scanShadow(node.shadowRoot);
+                if (found.length) return found[0];
+            }
         }
-        // 事件层拿不到时，按矩形命中面积最小的固定层（更可能是那个按钮）
+        return fixedAtPoint(event.clientX, event.clientY);
+    }
+
+    function fixedAtPoint(x, y) {
         let best = null;
         let bestArea = Infinity;
-        for (const node of floatingCandidates()) {
-            const rect = node.getBoundingClientRect();
+        for (const cand of floatingCandidates()) {
+            const rect = cand.node.getBoundingClientRect?.();
+            if (!rect || !rect.width || !rect.height) continue;
             const hit = x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom;
             if (!hit) continue;
             const area = rect.width * rect.height;
             if (area < bestArea) {
                 bestArea = area;
-                best = node;
+                best = cand;
             }
         }
         return best;
