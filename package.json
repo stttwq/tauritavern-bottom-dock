@@ -1,0 +1,18 @@
+{
+  "name": "tauritavern-bottom-dock",
+  "version": "0.7.2",
+  "private": true,
+  "description": "TauriTavern / SillyTavern 纯前端扩展：底栏收纳助手",
+  "type": "module",
+  "scripts": {
+    "check": "node --check index.js",
+    "test": "node dev/smoke.mjs",
+    "test:all": "node --check index.js && node dev/smoke.mjs"
+  },
+  "devDependencies": {
+    "happy-dom": "^15.11.7"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

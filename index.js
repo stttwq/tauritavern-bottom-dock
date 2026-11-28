@@ -563,8 +563,13 @@
                     || document.getElementById('form_sheld');
                 if (!host) return;
                 const trigger = document.getElementById(TRIGGER_ID);
-                if (trigger && trigger.parentElement === host && getComputedStyle(trigger).display !== 'none') return;
-                ensureTrigger();
+                if (!trigger || trigger.parentElement !== host
+                    || getComputedStyle(trigger).display === 'none') {
+                    ensureTrigger();
+                }
+                // 顺带补一次隐藏：MutationObserver 在个别 WebView 里会漏掉重建，
+                // 宁可每 1.2s 对一次账，也不要让收纳过的控件自己冒出来
+                applyPicks();
             } catch {
                 /* 看门狗自己不能抛 */
             }
@@ -1926,9 +1931,16 @@
         }
     }
 
+    /**
+     * 节流而不是防抖：面板开着、插件在动画里连续改 DOM 时会一直有 mutation，
+     * 防抖会被无限推迟（隐藏永远套不上）。这里保证已有一次待执行就不再重置。
+     */
     function scheduleRefresh() {
-        clearTimeout(refreshTimer);
-        refreshTimer = setTimeout(refresh, 120);
+        if (refreshTimer) return;
+        refreshTimer = setTimeout(() => {
+            refreshTimer = 0;
+            refresh();
+        }, 120);
     }
 
     /**
