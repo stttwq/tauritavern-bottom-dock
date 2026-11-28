@@ -1,0 +1,422 @@
+/* 底栏收纳助手 — 样式
+ * 只用主题变量与中性灰，不引入新色系；桌面端不影响布局，移动端贴着输入区。
+ */
+
+/* ───────── 底栏本体 ───────── */
+
+#tt-dock {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex: 0 0 auto;
+    padding: 4px 8px;
+    overflow-x: auto;
+    overflow-y: hidden;
+    overscroll-behavior-x: contain;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+    background: var(--SmartThemeBlurTintColor, rgba(18, 18, 20, 0.78));
+    -webkit-backdrop-filter: blur(var(--SmartThemeBlurStrength, 10px));
+    backdrop-filter: blur(var(--SmartThemeBlurStrength, 10px));
+    border-top: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.08));
+    color: var(--SmartThemeBodyColor, #e8e8ea);
+    font-family: inherit;
+    font-size: 12px;
+    z-index: 45;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-tap-highlight-color: transparent;
+}
+
+#tt-dock::-webkit-scrollbar {
+    display: none;
+}
+
+/* 停用后只留一个恢复把手 */
+#tt-dock.is-min {
+    padding: 2px 8px;
+    opacity: 0.7;
+    border-top-color: transparent;
+}
+
+/* 编辑消息时输入区让位，底栏一起收，不占键盘空间 */
+#tt-dock.is-typing {
+    display: none;
+}
+
+/* ───────── chip ───────── */
+
+.tt-dock-chip {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    flex: 0 0 auto;
+    height: 30px;
+    min-width: 30px;
+    margin: 0;
+    padding: 0 10px;
+    border: 1px solid rgba(127, 127, 127, 0.22);
+    border-radius: 999px;
+    background: rgba(127, 127, 127, 0.14);
+    color: inherit;
+    font: inherit;
+    font-size: 12px;
+    line-height: 1;
+    white-space: nowrap;
+    cursor: pointer;
+    transition: background-color 0.12s ease, transform 0.12s ease;
+}
+
+.tt-dock-chip:active {
+    transform: scale(0.96);
+    background: rgba(127, 127, 127, 0.28);
+}
+
+.tt-dock-chip.is-pinned {
+    border-color: rgba(127, 127, 127, 0.42);
+    background: rgba(127, 127, 127, 0.2);
+}
+
+.tt-dock-chip.is-more {
+    margin-left: auto;
+    padding: 0 8px;
+    opacity: 0.8;
+}
+
+#tt-dock.is-min .tt-dock-chip {
+    height: 26px;
+    font-size: 11px;
+}
+
+.tt-dock-label {
+    display: inline-block;
+    max-width: 84px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.tt-dock-icon,
+.tt-dock-img {
+    width: 14px;
+    height: 14px;
+    flex: 0 0 auto;
+    font-size: 13px;
+    object-fit: cover;
+    border-radius: 3px;
+}
+
+.tt-dock-glyph {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 14px;
+    height: 14px;
+    font-size: 11px;
+    font-weight: 600;
+    opacity: 0.9;
+}
+
+/* ───────── 发送键左侧的悬浮件图标位 ───────── */
+
+#tt-dock-inline {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    flex: 0 0 auto;
+    margin-right: 2px;
+}
+
+/* 空的时候完全收起来；选择器要压过 #rightSendForm > div:not(.mes_stop) */
+#rightSendForm > #tt-dock-inline.is-empty {
+    display: none;
+}
+
+/* #rightSendForm > div:not(.mes_stop) 会强制固定尺寸，这里按 id 覆盖回来 */
+#rightSendForm > #tt-dock-inline {
+    width: auto;
+    height: auto;
+    opacity: 1;
+    cursor: default;
+}
+
+.tt-dock-inline-chip {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 30px;
+    height: 30px;
+    margin: 0;
+    padding: 0;
+    border: none;
+    border-radius: 50%;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    opacity: 0.8;
+    cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
+    transition: opacity 0.12s ease, background-color 0.12s ease, transform 0.12s ease;
+}
+
+.tt-dock-inline-chip:active {
+    opacity: 1;
+    transform: scale(0.94);
+    background: rgba(127, 127, 127, 0.18);
+}
+
+.tt-dock-inline-chip .tt-dock-icon {
+    width: 16px;
+    height: 16px;
+    font-size: 15px;
+}
+
+.tt-dock-inline-chip .tt-dock-glyph {
+    width: 16px;
+    height: 16px;
+    font-size: 13px;
+}
+
+/* ───────── 面板 ───────── */
+
+#tt-dock-sheet {
+    position: fixed;
+    inset: 0;
+    z-index: 4000;
+    display: none;
+    flex-direction: column;
+    justify-content: flex-end;
+    font-family: inherit;
+}
+
+#tt-dock-sheet.is-open {
+    display: flex;
+}
+
+.tt-dock-backdrop {
+    position: absolute;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.48);
+    -webkit-backdrop-filter: blur(2px);
+    backdrop-filter: blur(2px);
+}
+
+.tt-dock-panel {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    max-height: 72vh;
+    padding: 10px 12px calc(12px + env(safe-area-inset-bottom, 0px));
+    border-top-left-radius: 18px;
+    border-top-right-radius: 18px;
+    border-top: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.1));
+    background: var(--SmartThemeBlurTintColor, #16161a);
+    color: var(--SmartThemeBodyColor, #e8e8ea);
+    box-shadow: 0 -18px 40px rgba(0, 0, 0, 0.35);
+}
+
+.tt-dock-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 2px 2px 10px;
+}
+
+.tt-dock-title {
+    display: flex;
+    align-items: baseline;
+    gap: 6px;
+    font-size: 14px;
+    font-weight: 600;
+    letter-spacing: 0.02em;
+}
+
+.tt-dock-count {
+    font-size: 11px;
+    font-weight: 400;
+    opacity: 0.55;
+}
+
+.tt-dock-body {
+    overflow-y: auto;
+    overscroll-behavior-y: contain;
+    padding-bottom: 4px;
+}
+
+.tt-dock-section + .tt-dock-section {
+    margin-top: 14px;
+}
+
+.tt-dock-section-title {
+    margin: 0 0 8px 2px;
+    font-size: 11px;
+    font-weight: 500;
+    letter-spacing: 0.04em;
+    opacity: 0.6;
+}
+
+.tt-dock-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(88px, 1fr));
+    gap: 8px;
+}
+
+.tt-dock-cell {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    min-height: 62px;
+    padding: 8px 4px;
+    border: 1px solid rgba(127, 127, 127, 0.18);
+    border-radius: 12px;
+    background: rgba(127, 127, 127, 0.1);
+    color: inherit;
+    font: inherit;
+    cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
+    transition: background-color 0.12s ease, transform 0.12s ease;
+}
+
+.tt-dock-cell:active {
+    transform: scale(0.97);
+    background: rgba(127, 127, 127, 0.22);
+}
+
+.tt-dock-cell.is-pinned {
+    border-color: rgba(127, 127, 127, 0.4);
+}
+
+.tt-dock-cell-icon {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 22px;
+    height: 22px;
+    font-size: 16px;
+    opacity: 0.86;
+}
+
+.tt-dock-cell-icon .tt-dock-icon,
+.tt-dock-cell-icon .tt-dock-img {
+    width: 18px;
+    height: 18px;
+    font-size: 16px;
+}
+
+.tt-dock-cell-label {
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 12px;
+    line-height: 1.2;
+}
+
+.tt-dock-remove {
+    position: absolute;
+    top: 2px;
+    right: 2px;
+    width: 20px;
+    height: 20px;
+    padding: 0;
+    border: none;
+    border-radius: 50%;
+    background: transparent;
+    color: inherit;
+    font-size: 13px;
+    line-height: 1;
+    opacity: 0.5;
+    cursor: pointer;
+}
+
+.tt-dock-remove:active {
+    opacity: 1;
+    background: rgba(127, 127, 127, 0.25);
+}
+
+.tt-dock-empty {
+    grid-column: 1 / -1;
+    padding: 18px 8px;
+    font-size: 12px;
+    text-align: center;
+    opacity: 0.55;
+}
+
+.tt-dock-footer {
+    display: flex;
+    gap: 8px;
+    padding-top: 10px;
+    border-top: 1px solid rgba(127, 127, 127, 0.16);
+}
+
+.tt-dock-action {
+    flex: 1 1 0;
+    height: 36px;
+    border: 1px solid rgba(127, 127, 127, 0.22);
+    border-radius: 999px;
+    background: rgba(127, 127, 127, 0.12);
+    color: inherit;
+    font: inherit;
+    font-size: 12px;
+    cursor: pointer;
+}
+
+.tt-dock-action:active {
+    background: rgba(127, 127, 127, 0.26);
+}
+
+/* ───────── 点选模式 ───────── */
+
+html.tt-dock-picking,
+html.tt-dock-picking * {
+    cursor: crosshair !important;
+}
+
+#tt-dock-pick-hint {
+    position: fixed;
+    left: 12px;
+    right: 12px;
+    bottom: calc(88px + env(safe-area-inset-bottom, 0px));
+    z-index: 4100;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 10px 12px;
+    border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.12));
+    border-radius: 14px;
+    background: var(--SmartThemeBlurTintColor, #1a1a1e);
+    color: var(--SmartThemeBodyColor, #e8e8ea);
+    font-size: 12px;
+    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
+}
+
+/* ───────── toast ───────── */
+
+#tt-dock-toast {
+    position: fixed;
+    left: 50%;
+    bottom: calc(64px + env(safe-area-inset-bottom, 0px));
+    z-index: 4200;
+    max-width: 70vw;
+    padding: 8px 14px;
+    border-radius: 999px;
+    background: rgba(20, 20, 22, 0.92);
+    color: #f2f2f3;
+    font-size: 12px;
+    white-space: nowrap;
+    opacity: 0;
+    transform: translate(-50%, 6px);
+    pointer-events: none;
+    transition: opacity 0.18s ease, transform 0.18s ease;
+}
+
+#tt-dock-toast.is-visible {
+    opacity: 1;
+    transform: translate(-50%, 0);
+}

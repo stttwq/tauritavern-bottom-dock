@@ -1,0 +1,11 @@
+{
+  "display_name": "底栏收纳助手 (Bottom Dock)",
+  "loading_order": 120,
+  "requires": [],
+  "optional": [],
+  "js": "index.js",
+  "css": "style.css",
+  "author": "local",
+  "version": "0.2.0",
+  "homePage": ""
+}
