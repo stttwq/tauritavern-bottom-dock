@@ -623,6 +623,13 @@
             pick.type = 'button';
             pick.dataset.action = 'pick';
             footer.append(add, pick);
+            if (state.picks.length) {
+                const reset = el('button', 'tt-dock-action', '全部放回');
+                reset.type = 'button';
+                reset.dataset.action = 'release-picks';
+                reset.title = '把所有悬浮件恢复显示';
+                footer.append(reset);
+            }
         } else {
             const back = el('button', 'tt-dock-action', '← 返回');
             back.type = 'button';
@@ -786,6 +793,11 @@
         if (action === 'remove-pick') {
             event.stopPropagation();
             removePick(actionEl.dataset.pick);
+            return;
+        }
+        if (action === 'release-picks') {
+            event.stopPropagation();
+            releaseAllPicks();
             return;
         }
 
@@ -1239,20 +1251,48 @@
         return false;
     }
 
-    /** 像"一个可点的按钮"：button/a/role=button，或有 onclick / tabindex / cursor:pointer，且尺寸不大。 */
+    /** 看起来像能点的：button/a/role=button，或有 onclick / tabindex / inline cursor:pointer。 */
+    function looksClickable(node) {
+        if (!node?.tagName) return false;
+        return isControl(node)
+            || typeof node.onclick === 'function'
+            || node.getAttribute?.('tabindex') !== null
+            || String(node.style?.cursor || '').toLowerCase() === 'pointer';
+    }
+
+    /** 像"一个可点的按钮"：且尺寸不大。 */
     function isSmallControl(node) {
         if (!node?.tagName) return false;
         const tag = node.tagName.toUpperCase();
         if (IGNORED_TAGS.has(tag) || tag === 'BODY' || tag === 'HTML' || tag === 'HEAD') return false;
-        const clickable = isControl(node)
-            || typeof node.onclick === 'function'
-            || node.getAttribute?.('tabindex') !== null
-            || String(node.style?.cursor || '').toLowerCase() === 'pointer';
-        if (!clickable) return false;
+        if (!looksClickable(node)) return false;
         const { w, h } = boxSize(node);
         if (w < 16 || h < 16) return false;
         const vw = window.innerWidth || 400;
         return w <= Math.min(420, Math.round(vw * 0.85)) && h <= 320;
+    }
+
+    /** 收集子树里"算得上按钮"的元素，用来判断这是不是一个按钮容器（容器不能整块收）。 */
+    function clickableDescendants(node) {
+        const list = [];
+        walkDeep(node, sub => {
+            if (isHiddenNow(sub)) return false;
+            if (isCoreControl(sub)) return false;
+            if (looksClickable(sub)) {
+                const { w, h } = boxSize(sub);
+                if (w >= 16 && h >= 16) list.push(sub);
+            }
+            return true;
+        }, { includeShadow: true, maxDepth: 3 });
+        return list;
+    }
+
+    /**
+     * 里面挂着两个以上按钮的，是容器（比如「TRANS-AM 控制台 / 创意工坊」外面那层 stack）。
+     * 整块藏掉会把里面的面板入口一起藏了，所以永远只收最里面那个按钮。
+     */
+    function isContainerLike(node) {
+        return clickableDescendants(node).length >= 2;
     }
 
     /** 输入区（#sheld 内、#chat 之外）挂着的胶囊 / 按钮，比如「创意工坊」这种贴在输入框上的。 */
@@ -1266,6 +1306,7 @@
             if (node.dataset?.ttDockHidden === '1') return;
             if (isHiddenNow(node)) return;
             if (!isSmallControl(node)) return;
+            if (isContainerLike(node)) return;
             seenNodes.add(node);
             out.push({
                 node,
@@ -1334,7 +1375,29 @@
         delete node.dataset.ttDockHidden;
     }
 
+    const droppedPicks = new Set();
+
+    /** 老版本可能把"一层装着多个按钮的外壳"也收进来了（会把整个面板入口一起藏掉），这里自动清掉。 */
+    function repairPicks() {
+        const bad = [];
+        for (const pick of state.picks) {
+            if (droppedPicks.has(pick.key)) continue;
+            const node = hideTargetOf(pick);
+            if (!node) continue;
+            if (isContainerLike(node)) {
+                bad.push(pick);
+                droppedPicks.add(pick.key);
+            }
+        }
+        if (!bad.length) return false;
+        state.picks = state.picks.filter(pick => !droppedPicks.has(pick.key));
+        saveState();
+        toast(`已停用 ${bad.length} 条会连带隐藏整块面板的收纳记录`);
+        return true;
+    }
+
     function applyPicks() {
+        repairPicks();
         // 1) CSS 规则：light DOM 的稳定选择器，插件重建节点后也能命中
         let style = document.getElementById(HIDE_STYLE_ID);
         const rules = state.picks
@@ -1364,10 +1427,28 @@
             toast('已经收纳过了');
             return;
         }
+        const node = resolvePick(pick);
+        if (node && isContainerLike(node)) {
+            toast('这是个容器，收进来会把里面的按钮一起藏掉');
+            return;
+        }
         state.picks.push(pick);
         applyPicks();
         saveState(true);
         toast(`已收纳「${pick.label}」`);
+    }
+
+    function releaseAllPicks() {
+        for (const pick of state.picks) {
+            const target = hideTargetOf(pick);
+            if (target) inlineShow(target);
+        }
+        state.picks = [];
+        applyPicks();
+        saveState();
+        renderPop();
+        positionPop();
+        toast('全部悬浮件已恢复显示');
     }
 
     function removePick(key) {
@@ -1467,12 +1548,13 @@
                 scanShadow(node.shadowRoot);
                 if (found.length) return found[0];
             }
-            // 输入区 / 页面上的小胶囊也认，排在候选里（离点击点最近的那个优先）
-            if (isSmallControl(node)) inline.push(node);
+            // 输入区 / 页面上的小胶囊也认；composedPath 是从点击点往上走的，
+            // 所以 inline[0] 才是离手指最近的那个按钮，取最后一个会取到外层容器
+            if (isSmallControl(node) && !isContainerLike(node)) inline.push(node);
         }
 
         if (inline.length) {
-            const node = inline[inline.length - 1];
+            const node = inline[0];
             return {
                 node,
                 key: floatingKey(node, null),
