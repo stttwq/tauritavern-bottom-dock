@@ -672,6 +672,43 @@ const cell12 = [...d12.querySelectorAll('#tt-dock-pop .tt-dock-cell')].find(node
 cell12?.dispatchEvent(new w12.MouseEvent('click', { bubbles: true }));
 await tick(2000);
 log('41. shy widget opened on second shot:', open12, '| still visible:', shy.style.display !== 'none');
+// 斗罗小手机的真实结构：0×0 的 #dlph-host → 开放 shadow → .ph-wrap[data-open] → .ph-fab
+const w13 = new Window({ url: 'http://localhost/' });
+const d13 = w13.document;
+d13.body.innerHTML = `
+<div id="sheld">
+  <div id="chat"></div>
+  <div id="form_sheld">
+    <div id="send_form"><div id="leftSendForm"></div><div id="send_textarea"></div><div id="rightSendForm"><div id="send_but"></div></div></div>
+  </div>
+</div>
+<div id="extensionsMenu" style="display:none;"><div class="list-group-item"><span>同步面板</span></div></div>
+<div id="dlph-host" style="position:fixed;left:0;top:0;width:0;height:0;z-index:31000;"></div>`;
+const dlph = d13.getElementById('dlph-host');
+dlph.getBoundingClientRect = () => ({ left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0, x: 0, y: 0 });
+const root13 = dlph.attachShadow({ mode: 'open' });
+root13.innerHTML = '<div class="ph-wrap" data-open="0"><div class="ph-stage" hidden></div><button class="ph-fab" type="button" aria-label="斗罗小手机"><span>phone</span></button></div>';
+const wrap13 = root13.querySelector('.ph-wrap');
+const fab13 = root13.querySelector('.ph-fab');
+fab13.addEventListener('click', () => {
+  wrap13.setAttribute('data-open', wrap13.getAttribute('data-open') === '1' ? '0' : '1');
+});
+w13.localStorage.setItem('tt-bottom-dock:state', JSON.stringify({
+  added: [],
+  picks: [{ key: 'shadow:dlph', label: '斗罗小手机', icon: '', mode: 'shadow', selector: '', hostSelector: '#dlph-host', innerSelector: 'div.ph-wrap', hideInner: false, fp: { tag: 'div', classes: ['ph-wrap'], text: '斗罗小手机' } }],
+}));
+w13.eval(fs.readFileSync(indexPath, 'utf8'));
+await tick(1400);
+d13.getElementById('tt-dock-trigger')?.dispatchEvent(new w13.MouseEvent('click', { bubbles: true }));
+await tick(200);
+const cell13 = [...d13.querySelectorAll('#tt-dock-pop .tt-dock-cell')].find(node => node.dataset.pick === 'shadow:dlph');
+cell13?.dispatchEvent(new w13.MouseEvent('click', { bubbles: true }));
+await tick(1800);
+const opened13 = wrap13.getAttribute('data-open') === '1';
+const visible13 = dlph.style.display !== 'none';
+wrap13.setAttribute('data-open', '0');           // 用户收起手机
+await tick(1600);
+log('42. dlph phone: opened:', opened13, '| host visible while open:', visible13, '| hidden after close:', `"${dlph.style.display}"`);
 log('DONE3');
 
 // 冒烟跑完后主动退出：happy-dom 内部定时器不会自己释放

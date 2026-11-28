@@ -903,6 +903,42 @@
             || Math.abs(now.shadowKids - before.shadowKids) > 2;
     }
 
+    /** Shadow 里真正该点的那个启动钮：先认 aria-label / title，再退回记录里的内部选择器。 */
+    function shadowClickTarget(pick, host) {
+        const root = host?.shadowRoot;
+        if (!root) return null;
+        const label = pick.label || '';
+        const tries = [];
+        if (pick.clickSelector) tries.push(pick.clickSelector);
+        if (label) tries.push(`[aria-label="${label}"]`, `[title="${label}"]`, `[title*="${label}"]`);
+        if (pick.innerSelector) tries.push(pick.innerSelector);
+        for (const sel of tries) {
+            try {
+                const node = root.querySelector(sel);
+                if (node) return node;
+            } catch {
+                /* 选择器写坏了，换下一个 */
+            }
+        }
+        return null;
+    }
+
+    /** 控件自己有没有"开着"的开关：data-open / aria-expanded 这类属性最可靠，比猜尺寸强。 */
+    function openFlagOf(host) {
+        const root = host?.shadowRoot;
+        if (!root) return null;
+        const node = root.querySelector('[data-open]') || root.querySelector('[aria-expanded]');
+        if (!node) return null;
+        const attr = node.hasAttribute('data-open') ? 'data-open' : 'aria-expanded';
+        return { node, attr };
+    }
+
+    function flagOpen(flag) {
+        if (!flag?.node?.isConnected) return false;
+        const value = flag.node.getAttribute(flag.attr);
+        return flag.attr === 'data-open' ? value === '1' : value === 'true' || value === '1';
+    }
+
     /** 它真的被点开了：把藏起来的宿主放出来，并挂起隐藏，直到它收起。 */
     function revealOpened(pick, targets) {
         const open = new Set([...targets]);
@@ -934,6 +970,24 @@
                 resolve(mounted);
             }, ms);
         });
+    }
+
+    /** 控件用自己的开合属性（data-open / aria-expanded）时，就盯着那个属性：关掉才藏回去。 */
+    function watchFlagClosed(pick, host, flag) {
+        let ticks = 0;
+        const timer = setInterval(() => {
+            ticks += 1;
+            if (!state.picks.includes(pick) || !host?.isConnected) {
+                clearInterval(timer);
+                revealHold.delete(pick.key);
+                return;
+            }
+            if (!flagOpen(openFlagOf(host)) || ticks > 90) {
+                clearInterval(timer);
+                revealHold.delete(pick.key);
+                applyPicks();
+            }
+        }, 400);
     }
 
     /** 控件开着就让它开着；变回原样（或超过 30 秒）再按记录藏回去。 */
@@ -979,7 +1033,16 @@
         const node = resolvePick(pick);
         const targets = hideTargetsOf(pick);
         // 被我们收起来的控件，本来就不该在屏幕上"看得见"：要点的就是它藏起来的那份
-        const clickNode = node || targets[0] || null;
+        let clickNode = node || targets[0] || null;
+        if (pick.mode === 'shadow') {
+            for (const host of safeQueryAll(pick.hostSelector)) {
+                const trigger = shadowClickTarget(pick, host);
+                if (trigger) {
+                    clickNode = trigger;
+                    break;
+                }
+            }
+        }
         if (!clickNode) {
             toast(`「${pick.label || '控件'}」不在当前页面，长按可放回`);
             return;
@@ -991,6 +1054,7 @@
         }
 
         const anchor = targets[0] || clickNode;
+        const host = pick.mode === 'shadow' ? (safeQueryAll(pick.hostSelector)[0] || null) : null;
         const signature = widgetSignature(anchor);
         const ctl = primaryControl(clickNode) || clickNode;
 
@@ -1000,6 +1064,12 @@
         setTimeout(async () => {
             const foreignMounted = await probe;
             if (!state.picks.includes(pick)) return;
+            if (flagOpen(openFlagOf(host))) {
+                // 它有自己的开合开关，已经开了：放着，等它关掉再藏
+                revealOpened(pick, targets);
+                watchFlagClosed(pick, host, openFlagOf(host));
+                return;
+            }
             if (widgetChanged(anchor, signature)) {
                 // 点开了：把宿主放出来让它真的看得见，等它收起再藏回去
                 revealOpened(pick, targets);
@@ -1026,7 +1096,9 @@
                         revealHold.delete(pick.key);
                         return;
                     }
-                    if (widgetChanged(anchor, signature)) {
+                    if (flagOpen(openFlagOf(host))) {
+                        watchFlagClosed(pick, host, openFlagOf(host));
+                    } else if (widgetChanged(anchor, signature)) {
                         watchUntilClosed(pick, anchor, signature);
                     } else {
                         revealHold.delete(pick.key);
