@@ -902,22 +902,28 @@
             return;
         }
         const node = resolvePick(pick);
-        if (!node) {
+        const targets = hideTargetsOf(pick);
+        // 被我们收起来的控件，本来就不该在屏幕上"看得见"：要点的就是它藏起来的那份
+        const clickNode = node || targets[0] || null;
+        if (!clickNode) {
             toast(`「${pick.label || '控件'}」不在当前页面，长按可放回`);
             return;
         }
-        const targets = hideTargetsOf(pick);
-        const live = targets.find(item => isPageVisible(item)) || (isPageVisible(node) ? node : null);
-        if (!live) {
+        if (!targets.length && !isPageVisible(clickNode)) {
             // 节点还在，但被当前页面的容器藏着（比如主页面上的控制台在对话页是加载不出来的）
             toast(`「${pick.label || '控件'}」只在它原来的页面有效`);
             return;
         }
-        const restore = revealForClick(live);
+        // 临时复活：连带着藏起来的宿主层一起还原（只还原要被点的那一份，避免露出其它件）
+        const restores = [];
+        for (const target of targets) restores.push(revealForClick(target));
+        for (const wrap of safeQueryAll(pick.wrap)) restores.push(revealForClick(wrap));
         try {
-            dispatchTap(primaryControl(node));
+            dispatchTap(primaryControl(clickNode));
         } finally {
-            setTimeout(restore, 420);
+            setTimeout(() => {
+                for (const restore of restores) restore();
+            }, 420);
         }
     }
 

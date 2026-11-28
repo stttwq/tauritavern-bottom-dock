@@ -531,6 +531,40 @@ const st8 = JSON.parse(w8.localStorage.getItem('tt-bottom-dock:state') || '{}');
 const p8 = st8.picks?.[0] || {};
 log('37. shadow pick resolved:', `mode=${p8.mode}`, `hostSelector=${p8.hostSelector || '-'}`,
   '| host:', `"${host8.style.display}/${host8.style.visibility}"`, '| inner:', `"${wrap8.style.display}/${wrap8.style.visibility}"`);
+// 收起来之后还能在收纳面板里点开它（shadow 模式：临时复活宿主层 + 派发点击 + 再藏回去）
+const w9 = new Window({ url: 'http://localhost/' });
+const d9 = w9.document;
+d9.body.innerHTML = `
+<div id="sheld">
+  <div id="chat"></div>
+  <div id="form_sheld">
+    <div id="send_form"><div id="leftSendForm"></div><div id="send_textarea"></div><div id="rightSendForm"><div id="send_but"></div></div></div>
+  </div>
+</div>
+<div id="extensionsMenu" style="display:none;"><div class="list-group-item"><span>同步面板</span></div></div>
+<div id="phone-host2" style="position:fixed;width:56px;height:56px;right:16px;top:300px;"></div>`;
+const host9 = d9.getElementById('phone-host2');
+host9.getBoundingClientRect = () => ({ left: 320, top: 300, right: 376, bottom: 356, width: 56, height: 56, x: 320, y: 300 });
+const root9 = host9.attachShadow({ mode: 'open' });
+const btn9 = d9.createElement('button');
+btn9.className = 'ph-wrap';
+btn9.setAttribute('style', 'width:48px;height:48px;');
+btn9.textContent = '斗罗小手机';
+let taps9 = 0;
+btn9.addEventListener('click', () => { taps9 += 1; });
+root9.append(btn9);
+w9.localStorage.setItem('tt-bottom-dock:state', JSON.stringify({
+  added: [],
+  picks: [{ key: 'class:ph-wrap2', label: '斗罗小手机', icon: '', mode: 'shadow', selector: '', hostSelector: '#phone-host2', innerSelector: 'button.ph-wrap', hideInner: false, fp: { tag: 'button', classes: ['ph-wrap'], text: '斗罗小手机' } }],
+}));
+w9.eval(fs.readFileSync(indexPath, 'utf8'));
+await tick(1400);
+d9.getElementById('tt-dock-trigger')?.dispatchEvent(new w9.MouseEvent('click', { bubbles: true }));
+await tick(200);
+const cell9 = [...d9.querySelectorAll('#tt-dock-pop .tt-dock-cell')].find(node => node.dataset.pick === 'class:ph-wrap2');
+cell9?.dispatchEvent(new w9.MouseEvent('click', { bubbles: true }));
+await tick(600);
+log('38. tap a hidden shadow pick:', '| taps:', taps9, '| host back to hidden:', `"${host9.style.display}/${host9.style.visibility}"`);
 log('DONE3');
 
 // 冒烟跑完后主动退出：happy-dom 内部定时器不会自己释放
