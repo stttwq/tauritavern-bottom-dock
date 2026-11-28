@@ -506,15 +506,29 @@
     /* ───────────────────────── 收纳图标 ───────────────────────── */
 
     function ensureTrigger() {
-        let trigger = document.getElementById(TRIGGER_ID);
-        if (trigger) return trigger;
-
         const right = document.getElementById('rightSendForm');
-        if (!right) return null;
+        const host = right || document.getElementById('send_form') || document.getElementById('form_sheld');
+        let trigger = document.getElementById(TRIGGER_ID);
+
+        if (trigger) {
+            // 被页面重建挪走 / 挪进别的容器 → 搬回发送键左侧
+            if (host && trigger.parentElement !== host) {
+                if (right) right.insertBefore(trigger, right.firstElementChild);
+                else host.append(trigger);
+            }
+            // 万一被某条记录或别的扩展藏了，恢复自己（内联 important 压过任何样式表规则）
+            trigger.style.setProperty('display', 'flex', 'important');
+            trigger.style.setProperty('visibility', 'visible', 'important');
+            return trigger;
+        }
+
+        if (!host) return null;
 
         trigger = el('button', 'tt-dock-trigger');
         trigger.type = 'button';
         trigger.id = TRIGGER_ID;
+        trigger.style.setProperty('display', 'flex', 'important');
+        trigger.style.setProperty('visibility', 'visible', 'important');
         trigger.title = '收纳';
         trigger.setAttribute('aria-label', '收纳');
         trigger.setAttribute('aria-haspopup', 'dialog');
@@ -529,8 +543,32 @@
             togglePickMode(true);
         });
 
-        right.insertBefore(trigger, right.firstElementChild);
+        if (right) right.insertBefore(trigger, right.firstElementChild);
+        else host.append(trigger);
         return trigger;
+    }
+
+    /**
+     * 看门狗：底栏被页面重建、图标被挪走/藏掉时，1.2s 内搬回来或重做。
+     * 图标是唯一入口，丢了整个扩展等于不存在，所以这条必须常驻。
+     */
+    let triggerWatchdog = null;
+
+    function watchTrigger() {
+        if (triggerWatchdog) return;
+        triggerWatchdog = setInterval(() => {
+            try {
+                const host = document.getElementById('rightSendForm')
+                    || document.getElementById('send_form')
+                    || document.getElementById('form_sheld');
+                if (!host) return;
+                const trigger = document.getElementById(TRIGGER_ID);
+                if (trigger && trigger.parentElement === host && getComputedStyle(trigger).display !== 'none') return;
+                ensureTrigger();
+            } catch {
+                /* 看门狗自己不能抛 */
+            }
+        }, 1200);
     }
 
     /* ───────────────────────── 面板 ───────────────────────── */
@@ -957,8 +995,11 @@
             }
             for (const node of nodes) {
                 if (node === document.body || node === document.documentElement) continue;
+                // 指纹兜底绝不能碰到扩展自己的东西和酒馆的核心控件
+                if (isProtectedChrome(node)) continue;
                 if (fp.classes.length && !fp.classes.every(name => node.classList.contains(name))) continue;
                 if (fp.text && !cleanText(node).includes(fp.text)) continue;
+                if (!fp.text && !fp.classes.length) continue;   // 没特征就别猜，猜错会把别的按钮藏掉
                 // 指纹可能命中外层大容器，只认像按钮/浮球的那些
                 if (isContainerLike(node)) continue;
                 if (!isSmallControl(node) && !floatingGeometry(node)) continue;
@@ -1334,6 +1375,15 @@
         return false;
     }
 
+    /** 扩展自己的 UI 和酒馆核心控件：任何隐藏路径都不许碰，碰了就等于把自己或底栏弄没。 */
+    function isProtectedChrome(node) {
+        if (!node || node.nodeType !== 1) return true;
+        const id = String(node.id || '');
+        if (id.startsWith('tt-dock')) return true;
+        if (node.closest?.(`#${TRIGGER_ID}, #${POP_ID}, #${TOAST_ID}, #${HINT_ID}`)) return true;
+        return isCoreControl(node);
+    }
+
     /** 看起来像能点的：button/a/role=button，或有 onclick / tabindex / inline cursor:pointer。 */
     function looksClickable(node) {
         if (!node?.tagName) return false;
@@ -1465,22 +1515,42 @@
         const bad = [];
         for (const pick of state.picks) {
             if (droppedPicks.has(pick.key)) continue;
-            const node = hideTargetOf(pick);
-            if (!node) continue;
-            if (isContainerLike(node)) {
+            const targets = hideTargetsOf(pick);
+            const hitsChrome = targets.some(node => isProtectedChrome(node));
+            const node = targets[0];
+            if (hitsChrome || (node && isContainerLike(node))) {
                 bad.push(pick);
                 droppedPicks.add(pick.key);
             }
         }
         if (!bad.length) return false;
         state.picks = state.picks.filter(pick => !droppedPicks.has(pick.key));
-        saveState();
-        toast(`已停用 ${bad.length} 条会连带隐藏整块面板的收纳记录`);
+        saveState(true);
+        toast(`已停用 ${bad.length} 条会连带隐藏面板或底栏的收纳记录`);
         return true;
+    }
+
+    /** 选择器写死到扩展自己身上的记录直接作废——这是唯一能让自己"消失"的路径。 */
+    function selectorHitsChrome(selector) {
+        if (!selector) return false;
+        try {
+            return [...document.querySelectorAll(selector)].some(node => isProtectedChrome(node));
+        } catch {
+            return true;
+        }
     }
 
     function applyPicks() {
         repairPicks();
+        for (const pick of state.picks) {
+            if (pick.mode === 'shadow' || !pick.selector) continue;
+            if (selectorHitsChrome(pick.selector) && !droppedPicks.has(pick.key)) {
+                droppedPicks.add(pick.key);
+                state.picks = state.picks.filter(item => item.key !== pick.key);
+                saveState(true);
+                toast('已停用一条指向底栏的收纳记录');
+            }
+        }
         // 1) CSS 规则：light DOM 的稳定选择器，插件重建节点后也能命中（同款多份一起藏）
         let style = document.getElementById(HIDE_STYLE_ID);
         const rules = state.picks
@@ -1499,7 +1569,10 @@
 
         // 2) 内联：Shadow 内部 document 级 CSS 打不进去；插件重建出多份时也要逐份藏
         for (const pick of state.picks) {
-            for (const target of hideTargetsOf(pick)) inlineHide(target);
+            for (const target of hideTargetsOf(pick)) {
+                if (isProtectedChrome(target)) continue;
+                inlineHide(target);
+            }
         }
     }
 
@@ -1799,12 +1872,25 @@
     /* ───────────────────────── 刷新 ───────────────────────── */
 
     function refresh() {
+        // 图标先保证在，其它步骤任何一步出错都不能把入口弄没
+        try {
+            ensureTrigger();
+            ensureHostObserver();
+        } catch {
+            /* 忽略 */
+        }
         if (!document.getElementById('form_sheld')) return;
-        entries = collectEntries();
-        applyWandVisibility();
-        applyPicks();
-        ensureTrigger();
-        ensureHostObserver();
+        try {
+            entries = collectEntries();
+            applyWandVisibility();
+        } catch {
+            /* 忽略 */
+        }
+        try {
+            applyPicks();
+        } catch {
+            /* 忽略 */
+        }
         if (popOpen) {
             renderPop();
             positionPop();
@@ -1862,10 +1948,15 @@
         if (started) return;
         started = true;
 
-        await loadState();
+        try {
+            await loadState();
+        } catch {
+            /* 状态读不出来也要有图标：先当空面板跑起来 */
+        }
         ensureTrigger();
         refresh();
         watchMenu();
+        watchTrigger();
         applyPicks();
         startDragWatch();
 
