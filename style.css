@@ -313,6 +313,44 @@ html.tt-dock-picking * {
     padding: 0 14px;
 }
 
+/* 当前页面不存在的收纳项：淡掉，点它只提示 */
+.tt-dock-cell.is-off {
+    opacity: 0.4;
+}
+
+/* ───────── 拖入吞噬 ───────── */
+
+/* 按住一会儿后，收纳图标亮起来，表示"可以往这儿扔" */
+#tt-dock-trigger.is-droptarget {
+    opacity: 1;
+    background: rgba(127, 127, 127, 0.2);
+    box-shadow: 0 0 0 2px rgba(127, 127, 127, 0.5), 0 0 0 9px rgba(127, 127, 127, 0.13);
+    transform: scale(1.06);
+}
+
+.tt-dock-ghost {
+    position: fixed;
+    z-index: 4300;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    max-width: 62vw;
+    padding: 7px 12px;
+    border-radius: 999px;
+    background: rgba(18, 18, 20, 0.92);
+    color: #f2f2f3;
+    font-size: 12px;
+    white-space: nowrap;
+    pointer-events: none;
+    transform: translate(-50%, -150%);
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.38);
+}
+
+.tt-dock-ghost > span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
 /* ───────── toast ───────── */
 
 #tt-dock-toast {

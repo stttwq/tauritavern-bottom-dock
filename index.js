@@ -679,6 +679,10 @@
                     label: pick.label || '悬浮件',
                     icon: { type: pick.icon ? 'fa' : 'text', value: pick.icon || '⚙' },
                 });
+                if (!pickAvailable(pick)) {
+                    cell.classList.add('is-off');
+                    cell.title = `${pick.label || '悬浮件'} · 不在当前页面`;
+                }
                 cell.append(removeButton({ pick: pick.key }));
                 grid.append(cell);
             }
@@ -852,11 +856,17 @@
         }
         const node = resolvePick(pick);
         if (!node) {
-            toast('这个悬浮件已经不在页面上，长按可放回');
+            toast(`「${pick.label || '控件'}」不在当前页面，长按可放回`);
             return;
         }
-        const hideTarget = hideTargetOf(pick) || node;
-        const restore = revealForClick(hideTarget);
+        const targets = hideTargetsOf(pick);
+        const live = targets.find(item => isPageVisible(item)) || (isPageVisible(node) ? node : null);
+        if (!live) {
+            // 节点还在，但被当前页面的容器藏着（比如主页面上的控制台在对话页是加载不出来的）
+            toast(`「${pick.label || '控件'}」只在它原来的页面有效`);
+            return;
+        }
+        const restore = revealForClick(live);
         try {
             dispatchTap(primaryControl(node));
         } finally {
@@ -864,15 +874,26 @@
         }
     }
 
-    /** 实际要藏/要临时放出来的节点：Shadow 模式可能藏宿主，也可能只藏里面的球。 */
-    function hideTargetOf(pick) {
-        if (pick.mode !== 'shadow') return resolvePick(pick);
-        const host = safeQuery(pick.hostSelector);
-        if (!host) return resolvePick(pick);
-        if (pick.hideInner) {
-            return safeShadowQuery(host.shadowRoot, pick.innerSelector) || resolvePick(pick);
+    /** 实际要藏/要临时放出来的节点（可能有多份）：Shadow 模式可能藏宿主，也可能只藏里面的球。 */
+    function hideTargetsOf(pick) {
+        if (pick.mode !== 'shadow') return resolvePickAll(pick);
+        const out = [];
+        for (const host of safeQueryAll(pick.hostSelector)) {
+            if (!host?.shadowRoot) continue;
+            if (pick.hideInner) {
+                const inner = safeShadowQuery(host.shadowRoot, pick.innerSelector);
+                if (inner) out.push(inner);
+            } else {
+                out.push(host);
+            }
         }
-        return host;
+        if (out.length) return out;
+        const node = resolvePick(pick);
+        return node ? [node] : [];
+    }
+
+    function hideTargetOf(pick) {
+        return hideTargetsOf(pick)[0] || null;
     }
 
     function safeQuery(selector) {
@@ -893,36 +914,84 @@
         }
     }
 
-    /** 按记录找回节点：选择器 → Shadow 宿主 + 内路径 → 指纹 → 重新扫描按 key 匹配。 */
-    function resolvePick(pick) {
-        if (!pick) return null;
+    function safeQueryAll(selector) {
+        if (!selector) return [];
+        try {
+            return [...document.querySelectorAll(selector)];
+        } catch {
+            return [];
+        }
+    }
+
+    /** 按记录找回节点：选择器 → Shadow 宿主 + 内路径 → key → 指纹。全部命中项都返回（插件可能重建了多份）。 */
+    function resolvePickAll(pick) {
+        if (!pick) return [];
+        const out = [];
+        const push = node => {
+            if (node && !out.includes(node)) out.push(node);
+        };
+
         if (pick.mode === 'shadow') {
-            const host = safeQuery(pick.hostSelector);
-            if (host?.shadowRoot) {
-                const inner = safeShadowQuery(host.shadowRoot, pick.innerSelector)
+            for (const host of safeQueryAll(pick.hostSelector)) {
+                if (!host?.shadowRoot) continue;
+                push(safeShadowQuery(host.shadowRoot, pick.innerSelector)
                     || safeShadowQuery(host.shadowRoot, pick.selector)
-                    || primaryControl(host);
-                if (inner) return inner;
+                    || primaryControl(host));
             }
         }
-        const direct = safeQuery(pick.selector);
-        if (direct) return direct;
+        for (const node of safeQueryAll(pick.selector)) push(node);
+        if (out.length) return out;
 
-        const cands = allCandidates();
-        const byKey = cands.find(cand => cand.key === pick.key);
-        if (byKey) return byKey.node;
+        for (const cand of allCandidates()) {
+            if (cand.key === pick.key) push(cand.node);
+        }
+        if (out.length) return out;
 
         const fp = pick.fp;
         if (fp?.tag) {
-            for (const cand of cands) {
-                const node = cand.node;
-                if (node.tagName.toLowerCase() !== fp.tag) continue;
+            let nodes = [];
+            try {
+                nodes = [...document.querySelectorAll(fp.tag)];
+            } catch {
+                nodes = [];
+            }
+            for (const node of nodes) {
+                if (node === document.body || node === document.documentElement) continue;
                 if (fp.classes.length && !fp.classes.every(name => node.classList.contains(name))) continue;
-                if (fp.text && !(node.textContent || '').includes(fp.text)) continue;
-                return node;
+                if (fp.text && !cleanText(node).includes(fp.text)) continue;
+                // 指纹可能命中外层大容器，只认像按钮/浮球的那些
+                if (isContainerLike(node)) continue;
+                if (!isSmallControl(node) && !floatingGeometry(node)) continue;
+                push(node);
             }
         }
-        return null;
+        return out;
+    }
+
+    function resolvePick(pick) {
+        return resolvePickAll(pick)[0] || null;
+    }
+
+    function pickAvailable(pick) {
+        const targets = hideTargetsOf(pick);
+        if (!targets.length) return false;
+        return targets.some(node => isPageVisible(node));
+    }
+
+    /** 节点在当前页面是否真的可见（不是被别的页面容器藏起来的）。 */
+    function isPageVisible(node) {
+        if (!node?.isConnected) return false;
+        let current = node;
+        while (current && current.nodeType === 1) {
+            const style = styleOf(current);
+            if (style && (style.display === 'none' || style.visibility === 'hidden')) {
+                // 自己被我们藏起来的那层不算数，要看它上面的容器是否还在
+                if (!(current === node && node.dataset?.ttDockHidden === '1')) return false;
+            }
+            if (current === document.body) break;
+            current = current.parentElement || current.getRootNode?.()?.host || null;
+        }
+        return true;
     }
 
     /**
@@ -955,16 +1024,30 @@
 
     const RANDOM_ID = /[0-9a-f]{8,}/iu;
 
+    /**
+     * 生成"能跨页面重建存活"的选择器：
+     * 优先稳定 id；否则用 tag + 稳定 class，并且遇到最近的稳定 id 祖先就停下、以它为锚，
+     * 这样插件重建节点时（哪怕同层兄弟顺序变了）还能命中。
+     */
     function cssPath(node) {
-        if (node.id && /^[A-Za-z][\w-]*$/u.test(node.id) && !RANDOM_ID.test(node.id)) {
-            return `#${node.id}`;
-        }
+        if (!node?.tagName) return '';
+        const stableId = id => Boolean(id)
+            && /^[A-Za-z][\w-]*$/u.test(id)
+            && !RANDOM_ID.test(id)
+            && !/[0-9]{4,}/u.test(id);
+        if (stableId(node.id)) return `#${node.id}`;
+
         const parts = [];
         let current = node;
-        while (current && current.nodeType === 1 && current !== document.body) {
+        for (let depth = 0; current && current.nodeType === 1 && depth < 6; depth += 1) {
+            if (current === document.body || current === document.documentElement) break;
+            if (depth > 0 && stableId(current.id)) {
+                parts.unshift(`#${current.id}`);
+                break;
+            }
             let part = current.tagName.toLowerCase();
             const classes = [...current.classList]
-                .filter(name => /^[A-Za-z][\w-]*$/u.test(name) && !RANDOM_ID.test(name))
+                .filter(name => /^[A-Za-z][\w-]*$/u.test(name) && !RANDOM_ID.test(name) && !/[0-9]{4,}/u.test(name))
                 .slice(0, 2);
             if (classes.length) part += `.${classes.join('.')}`;
             const parent = current.parentElement;
@@ -973,7 +1056,7 @@
                 if (same.length > 1) part += `:nth-of-type(${same.indexOf(current) + 1})`;
             }
             parts.unshift(part);
-            current = current.parentElement;
+            current = parent;
         }
         return parts.join(' > ');
     }
@@ -1398,7 +1481,7 @@
 
     function applyPicks() {
         repairPicks();
-        // 1) CSS 规则：light DOM 的稳定选择器，插件重建节点后也能命中
+        // 1) CSS 规则：light DOM 的稳定选择器，插件重建节点后也能命中（同款多份一起藏）
         let style = document.getElementById(HIDE_STYLE_ID);
         const rules = state.picks
             .filter(pick => pick.mode !== 'shadow' && pick.selector)
@@ -1414,10 +1497,9 @@
             style?.remove();
         }
 
-        // 2) 内联：Shadow 内部 document 级 CSS 打不进去，只能直接改节点
+        // 2) 内联：Shadow 内部 document 级 CSS 打不进去；插件重建出多份时也要逐份藏
         for (const pick of state.picks) {
-            const target = hideTargetOf(pick);
-            if (target) inlineHide(target);
+            for (const target of hideTargetsOf(pick)) inlineHide(target);
         }
     }
 
@@ -1440,8 +1522,7 @@
 
     function releaseAllPicks() {
         for (const pick of state.picks) {
-            const target = hideTargetOf(pick);
-            if (target) inlineShow(target);
+            for (const target of hideTargetsOf(pick)) inlineShow(target);
         }
         state.picks = [];
         applyPicks();
@@ -1454,8 +1535,7 @@
     function removePick(key) {
         const pick = state.picks.find(item => item.key === key);
         if (pick) {
-            const target = hideTargetOf(pick);
-            if (target) inlineShow(target);
+            for (const target of hideTargetsOf(pick)) inlineShow(target);
         }
         state.picks = state.picks.filter(item => item.key !== key);
         applyPicks();
@@ -1583,6 +1663,139 @@
         return best;
     }
 
+    /* ───────────────────────── 拖入吞噬 ───────────────────────── */
+
+    const DRAG_ARM_MS = 260;      // 按住多久算"要拖"而不是"要滚"
+    const DRAG_SLOP_PX = 10;      // 按住前后允许的抖动
+    const DROP_PAD_PX = 22;       // 收纳图标周围放宽的落点
+
+    let dragState = null;
+
+    function startDragWatch() {
+        document.addEventListener('pointerdown', onDragDown, { capture: true, passive: true });
+        document.addEventListener('pointermove', onDragMove, { capture: true, passive: false });
+        document.addEventListener('pointerup', onDragUp, { capture: true, passive: true });
+        document.addEventListener('pointercancel', endDrag, { capture: true, passive: true });
+    }
+
+    function onDragDown(event) {
+        if (event.pointerType === 'mouse' && event.button !== 0) return;
+        const target = event.target;
+        if (!(target instanceof HTMLElement)) return;
+        if (target.closest(`#${TRIGGER_ID}, #${POP_ID}, #${HINT_ID}, #${TOAST_ID}`)) return;
+        if (popOpen || picking) return;
+
+        const cand = candidateFromEvent(event);
+        if (!cand) return;
+
+        dragState = {
+            cand,
+            x: event.clientX,
+            y: event.clientY,
+            armed: false,
+            active: false,
+            ghost: null,
+            armTimer: setTimeout(armDrag, DRAG_ARM_MS),
+        };
+    }
+
+    function armDrag() {
+        if (!dragState) return;
+        dragState.armed = true;
+        const trigger = document.getElementById(TRIGGER_ID);
+        trigger?.classList.add('is-droptarget');
+        try {
+            navigator.vibrate?.(12);
+        } catch {
+            /* 忽略 */
+        }
+    }
+
+    function onDragMove(event) {
+        const state = dragState;
+        if (!state) return;
+
+        if (!state.armed) {
+            if (Math.abs(event.clientX - state.x) > DRAG_SLOP_PX || Math.abs(event.clientY - state.y) > DRAG_SLOP_PX) {
+                endDrag();
+            }
+            return;
+        }
+
+        state.active = true;
+        // 拖起来之后别再让页面跟着滚
+        if (event.cancelable) event.preventDefault();
+        moveGhost(state, event.clientX, event.clientY);
+    }
+
+    function onDragUp(event) {
+        const state = dragState;
+        if (!state) return;
+
+        if (state.active && hitsTrigger(event.clientX, event.clientY)) {
+            const pick = pickFromCandidate(state.cand);
+            endDrag();
+            if (pick) {
+                swallowNextClick();
+                addPick(pick);
+                renderPopIfOpen();
+            }
+            return;
+        }
+        endDrag();
+    }
+
+    function endDrag() {
+        if (!dragState) return;
+        clearTimeout(dragState.armTimer);
+        dragState.ghost?.remove();
+        document.getElementById(TRIGGER_ID)?.classList.remove('is-droptarget');
+        dragState = null;
+    }
+
+    function moveGhost(state, x, y) {
+        if (!state.ghost) {
+            const ghost = el('div', 'tt-dock-ghost');
+            ghost.append(el('i', 'fa-solid fa-fw fa-box-archive'));
+            ghost.append(el('span', '', state.cand.label));
+            document.body.append(ghost);
+            state.ghost = ghost;
+        }
+        state.ghost.style.left = `${x}px`;
+        state.ghost.style.top = `${y}px`;
+    }
+
+    function hitsTrigger(x, y) {
+        const trigger = document.getElementById(TRIGGER_ID);
+        if (!trigger) return false;
+        const rect = trigger.getBoundingClientRect();
+        if (!rect.width || !rect.height) return false;
+        return x >= rect.left - DROP_PAD_PX && x <= rect.right + DROP_PAD_PX
+            && y >= rect.top - DROP_PAD_PX && y <= rect.bottom + DROP_PAD_PX;
+    }
+
+    /**
+     * 拖完松手那次 click 可能落到原来的球或它的容器上（顺带打开一个面板），拦掉那一下。
+     * 但用户紧接着点收纳图标是正常操作，不能一起吞掉。
+     */
+    function swallowNextClick() {
+        const block = event => {
+            const target = event.target;
+            if (target instanceof HTMLElement && target.closest(`#${TRIGGER_ID}, #${POP_ID}`)) return;
+            event.preventDefault();
+            event.stopPropagation();
+            document.removeEventListener('click', block, true);
+        };
+        document.addEventListener('click', block, { capture: true });
+        setTimeout(() => document.removeEventListener('click', block, true), 500);
+    }
+
+    function renderPopIfOpen() {
+        if (!popOpen) return;
+        renderPop();
+        positionPop();
+    }
+
     /* ───────────────────────── 刷新 ───────────────────────── */
 
     function refresh() {
@@ -1591,6 +1804,7 @@
         applyWandVisibility();
         applyPicks();
         ensureTrigger();
+        ensureHostObserver();
         if (popOpen) {
             renderPop();
             positionPop();
@@ -1600,6 +1814,34 @@
     function scheduleRefresh() {
         clearTimeout(refreshTimer);
         refreshTimer = setTimeout(refresh, 120);
+    }
+
+    /**
+     * 页面/对话切换时，宿主容器里的挂件会被整个重建（新节点、新 id）。
+     * 只盯魔棒菜单不够，得盯 body / sheld / 输入区这些"挂件会长出来"的地方，
+     * 重建后 120ms 内重新套用隐藏规则，否则会看到"又冒出来一个新的"。
+     */
+    const observedHosts = new WeakSet();
+    let hostObserver = null;
+
+    function ensureHostObserver() {
+        if (!hostObserver) hostObserver = new MutationObserver(scheduleRefresh);
+        const hosts = [
+            document.body,
+            document.getElementById('sheld'),
+            document.getElementById('form_sheld'),
+            document.getElementById('movingDivs'),
+            document.getElementById('rightSendForm'),
+        ];
+        for (const node of hosts) {
+            if (!node || observedHosts.has(node)) continue;
+            observedHosts.add(node);
+            try {
+                hostObserver.observe(node, { childList: true });
+            } catch {
+                /* 忽略无法观察的节点 */
+            }
+        }
     }
 
     function watchMenu() {
@@ -1625,6 +1867,7 @@
         refresh();
         watchMenu();
         applyPicks();
+        startDragWatch();
 
         window.addEventListener('tt-window-changed', () => {
             scheduleRefresh();
