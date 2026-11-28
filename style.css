@@ -160,6 +160,25 @@
     background: rgba(127, 127, 127, 0.15);
 }
 
+/* 添加视图：右上角一个淡淡的加号提示 */
+.tt-dock-cell.is-add::after {
+    content: '＋';
+    position: absolute;
+    top: 2px;
+    right: 4px;
+    font-size: 11px;
+    line-height: 1;
+    opacity: 0.4;
+}
+
+.tt-dock-note {
+    display: block;
+    margin: 6px 2px 0;
+    font-size: 10.5px;
+    line-height: 1.35;
+    opacity: 0.5;
+}
+
 .tt-dock-cell-icon {
     display: flex;
     align-items: center;
