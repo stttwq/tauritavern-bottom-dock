@@ -111,3 +111,4 @@ https://github.com/stttwq/tauritavern-bottom-dock
 - 0.4.0：**默认空、手动添加**；收纳后从魔棒菜单隐藏、放回恢复；新增「页面悬浮层」扫描兜底；点击改用原生 `click()`
 - 0.5.0：穿透 Shadow DOM、`<html>` 下宿主与透明 fixed 壳；点击改完整指针序列；Shadow 里改用内联隐藏（document 级 CSS 打不进去）；顺手修掉收纳格取值是对象导致点了没反应的问题
 - 0.6.0：新增「输入区按钮」扫描（创意工坊这类贴在输入框上的胶囊），点选模式可收任意小控件；核心控件（发送 / 三横 / 魔棒 / 继续）保护
+- 0.6.1：收纳图标改用 `--bottomFormBlockSize` / `--bottomFormIconSize`，与发送键同尺寸
