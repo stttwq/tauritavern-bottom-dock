@@ -880,6 +880,50 @@
 
     /* ───────────────────────── 执行 ───────────────────────── */
 
+    /** 控件当前长什么样：尺寸、子节点数、shadow 内容数，用来判断"点下去有没有反应"。 */
+    function widgetSignature(node) {
+        if (!node?.isConnected) return null;
+        const rect = typeof node.getBoundingClientRect === 'function'
+            ? node.getBoundingClientRect()
+            : { width: 0, height: 0 };
+        return {
+            w: Math.round(rect.width || 0),
+            h: Math.round(rect.height || 0),
+            kids: node.childElementCount || 0,
+            shadowKids: node.shadowRoot ? node.shadowRoot.querySelectorAll('*').length : 0,
+            bodyKids: document.body.childElementCount,
+        };
+    }
+
+    function widgetChanged(node, before) {
+        const now = widgetSignature(node);
+        if (!now || !before) return false;
+        return Math.abs(now.w - before.w) > 6
+            || Math.abs(now.h - before.h) > 6
+            || Math.abs(now.kids - before.kids) > 0
+            || Math.abs(now.shadowKids - before.shadowKids) > 2
+            || Math.abs(now.bodyKids - before.bodyKids) > 0;
+    }
+
+    /** 控件开着就让它开着；变回原样（或超过 30 秒）再按记录藏回去。 */
+    function watchUntilClosed(pick, anchor, before) {
+        let ticks = 0;
+        const timer = setInterval(() => {
+            ticks += 1;
+            if (!state.picks.includes(pick) || !anchor?.isConnected) {
+                clearInterval(timer);
+                revealHold.delete(pick.key);
+                return;
+            }
+            const idle = !widgetChanged(anchor, before);
+            if (idle || ticks > 42) {
+                clearInterval(timer);
+                revealHold.delete(pick.key);
+                applyPicks();
+            }
+        }, 700);
+    }
+
     function runEntry(key) {
         let node = findKeyRow(key) || findByKey(key);
         if (!node) {
@@ -919,11 +963,23 @@
         // 露在屏幕上 0.5 秒左右，点完立刻按记录藏回去。
         const reveal = new Set([...targets]);
         for (const wrap of safeQueryAll(pick.wrap)) reveal.add(wrap);
+        const anchor = targets[0] || clickNode;
+        const before = widgetSignature(anchor);
+        revealHold.add(pick.key);
         for (const node of reveal) inlineShow(node);
         setTimeout(() => {
             const ctl = primaryControl(clickNode) || clickNode;
             dispatchTap(ctl);
-            setTimeout(() => applyPicks(), 900);
+            setTimeout(() => {
+                // 它真被点开了（尺寸/内容变了）就一直放它开着，等它自己收起再藏回去；
+                // 没反应才收回去，避免白露一秒。
+                if (widgetChanged(anchor, before)) {
+                    watchUntilClosed(pick, anchor, before);
+                } else {
+                    revealHold.delete(pick.key);
+                    applyPicks();
+                }
+            }, 1100);
         }, 80);
     }
 
@@ -1672,6 +1728,9 @@
         }
     }
 
+    /** 正在"临时放出来给人点"的记录：这期间看门狗和刷新都不许把它再藏回去。 */
+    const revealHold = new Set();
+
     function applyPicks() {
         repairPicks();
         for (const pick of state.picks) {
@@ -1686,7 +1745,7 @@
         // 1) CSS 规则：light DOM 的稳定选择器，插件重建节点后也能命中（同款多份一起藏）
         let style = document.getElementById(HIDE_STYLE_ID);
         const rules = state.picks
-            .filter(pick => pick.mode !== 'shadow' && pick.selector)
+            .filter(pick => pick.mode !== 'shadow' && pick.selector && !revealHold.has(pick.key))
             .map(pick => `${pick.selector}{display:none !important;}`);
         if (rules.length) {
             if (!style) {
@@ -1702,6 +1761,7 @@
         // 2) 内联：Shadow 内部 document 级 CSS 打不进去；插件重建出多份时也要逐份藏
         const covered = new Set();
         for (const pick of state.picks) {
+            if (revealHold.has(pick.key)) continue;
             for (const target of hideTargetsOf(pick)) {
                 if (isProtectedChrome(target)) continue;
                 inlineHide(target);
@@ -1802,7 +1862,7 @@
     }
 
     function confirmHidden(pick) {
-        if (!state.picks.includes(pick)) return;
+        if (!state.picks.includes(pick) || revealHold.has(pick.key)) return;
         const targets = hideTargetsOf(pick);
         const visible = targets.filter(node => !isVisuallyHidden(node) && !safeQueryAll(pick.wrap).includes(node));
 
@@ -1854,6 +1914,7 @@
                 pickWatches.delete(pick.key);
                 return;
             }
+            if (revealHold.has(pick.key)) return;   // 正在给人点，别补刀
             // 插件把球拆了重建时，新节点外形可能已经不符合"悬浮件"的特征，
             // 靠几何扫描是找不回来的；这里直接按名字认人，认到就当场藏。
             for (const record of records) {
@@ -1914,6 +1975,7 @@
     }
 
     function hidePickNow(pick) {
+        if (revealHold.has(pick.key)) return;
         hideTargetsQuick(pick);
         if (strayTimers.has(pick.key)) return;
         // 重活（全页扫同名候选）先压 150ms，避免插件动画期间反复扫
@@ -1948,6 +2010,7 @@
     }
 
     function releaseAllPicks() {
+        revealHold.clear();
         for (const pick of state.picks) {
             for (const target of hideTargetsOf(pick)) inlineShow(target);
         }
@@ -1960,6 +2023,7 @@
     }
 
     function removePick(key) {
+        revealHold.delete(key);
         const pick = state.picks.find(item => item.key === key);
         if (pick) {
             for (const target of hideTargetsOf(pick)) inlineShow(target);

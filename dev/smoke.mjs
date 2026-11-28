@@ -563,8 +563,47 @@ d9.getElementById('tt-dock-trigger')?.dispatchEvent(new w9.MouseEvent('click', {
 await tick(200);
 const cell9 = [...d9.querySelectorAll('#tt-dock-pop .tt-dock-cell')].find(node => node.dataset.pick === 'class:ph-wrap2');
 cell9?.dispatchEvent(new w9.MouseEvent('click', { bubbles: true }));
-await tick(600);
+await tick(2000);
 log('38. tap a hidden shadow pick:', '| taps:', taps9, '| host back to hidden:', `"${host9.style.display}/${host9.style.visibility}"`);
+// 点开后控件变大：不能立刻收回去（否则内容只蹦一下）；等它自己收起再藏
+const w10 = new Window({ url: 'http://localhost/' });
+const d10 = w10.document;
+d10.body.innerHTML = `
+<div id="sheld">
+  <div id="chat"></div>
+  <div id="form_sheld">
+    <div id="send_form"><div id="leftSendForm"></div><div id="send_textarea"></div><div id="rightSendForm"><div id="send_but"></div></div></div>
+  </div>
+</div>
+<div id="extensionsMenu" style="display:none;"><div class="list-group-item"><span>同步面板</span></div></div>
+<div id="phone-host3" style="position:fixed;width:56px;height:56px;right:16px;top:300px;"></div>`;
+const host10 = d10.getElementById('phone-host3');
+let open10 = false;
+host10.getBoundingClientRect = () => (open10
+  ? { left: 40, top: 80, right: 340, bottom: 600, width: 300, height: 520, x: 40, y: 80 }
+  : { left: 320, top: 300, right: 376, bottom: 356, width: 56, height: 56, x: 320, y: 300 });
+const root10 = host10.attachShadow({ mode: 'open' });
+const btn10 = d10.createElement('button');
+btn10.className = 'ph-round';
+btn10.setAttribute('style', 'width:48px;height:48px;');
+btn10.textContent = '斗罗小手机';
+btn10.addEventListener('click', () => { open10 = true; });
+root10.append(btn10);
+w10.localStorage.setItem('tt-bottom-dock:state', JSON.stringify({
+  added: [],
+  picks: [{ key: 'class:ph-round', label: '斗罗小手机', icon: '', mode: 'shadow', selector: '', hostSelector: '#phone-host3', innerSelector: 'button.ph-round', hideInner: false, fp: { tag: 'button', classes: ['ph-round'], text: '斗罗小手机' } }],
+}));
+w10.eval(fs.readFileSync(indexPath, 'utf8'));
+await tick(1400);
+d10.getElementById('tt-dock-trigger')?.dispatchEvent(new w10.MouseEvent('click', { bubbles: true }));
+await tick(200);
+const cell10 = [...d10.querySelectorAll('#tt-dock-pop .tt-dock-cell')].find(node => node.dataset.pick === 'class:ph-round');
+cell10?.dispatchEvent(new w10.MouseEvent('click', { bubbles: true }));
+await tick(1900);
+const stayOpen = host10.style.display !== 'none';
+open10 = false;                       // 用户把手机收起来了
+await tick(2000);
+log('39. stays open while widget is open:', stayOpen, '| closed again:', `"${host10.style.display}"`);
 log('DONE3');
 
 // 冒烟跑完后主动退出：happy-dom 内部定时器不会自己释放
