@@ -501,6 +501,36 @@ ptr7('pointerup');
 await tick(300);
 const picks7 = JSON.parse(w7.localStorage.getItem('tt-bottom-dock:state') || '{}').picks || [];
 log('36. long press keeps the record:', '| picks:', picks7.length, '| ball display:', `"${pressBall.style.display}"`);
+// 球在 Shadow DOM 里、记录却是普通 css 选择器：light DOM 一个都搜不到，必须升级成 shadow 模式藏宿主
+const w8 = new Window({ url: 'http://localhost/' });
+const d8 = w8.document;
+d8.body.innerHTML = `
+<div id="sheld">
+  <div id="chat"></div>
+  <div id="form_sheld">
+    <div id="send_form"><div id="leftSendForm"></div><div id="send_textarea"></div><div id="rightSendForm"><div id="send_but"></div></div></div>
+  </div>
+</div>
+<div id="extensionsMenu" style="display:none;"><div class="list-group-item"><span>同步面板</span></div></div>
+<div id="phone-host" style="position:fixed;width:56px;height:56px;right:16px;top:300px;"></div>`;
+const host8 = d8.getElementById('phone-host');
+host8.getBoundingClientRect = () => ({ left: 320, top: 300, right: 376, bottom: 356, width: 56, height: 56, x: 320, y: 300 });
+const root8 = host8.attachShadow({ mode: 'open' });
+const wrap8 = d8.createElement('div');
+wrap8.className = 'ph-wrap';
+wrap8.setAttribute('style', 'width:48px;height:48px;');
+wrap8.textContent = '斗罗小手机';
+root8.append(wrap8);
+w8.localStorage.setItem('tt-bottom-dock:state', JSON.stringify({
+  added: [],
+  picks: [{ key: 'class:ph-wrap', label: '斗罗小手机', icon: '', mode: 'css', selector: 'div.ph-wrap', fp: { tag: 'div', classes: ['ph-wrap'], text: '斗罗小手机' } }],
+}));
+w8.eval(fs.readFileSync(indexPath, 'utf8'));
+await tick(1600);
+const st8 = JSON.parse(w8.localStorage.getItem('tt-bottom-dock:state') || '{}');
+const p8 = st8.picks?.[0] || {};
+log('37. shadow pick resolved:', `mode=${p8.mode}`, `hostSelector=${p8.hostSelector || '-'}`,
+  '| host:', `"${host8.style.display}/${host8.style.visibility}"`, '| inner:', `"${wrap8.style.display}/${wrap8.style.visibility}"`);
 log('DONE3');
 
 // 冒烟跑完后主动退出：happy-dom 内部定时器不会自己释放

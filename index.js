@@ -927,6 +927,7 @@
      * 宁可让控制台之类的东西重新露出来，也不能靠"同标签同 class"把旁边的按钮一起藏掉。
      */
     function hideTargetsOf(pick, strict = true) {
+        void strict;
         if (pick.mode !== 'shadow') return resolvePickAll(pick, { strict });
         const out = [];
         for (const host of safeQueryAll(pick.hostSelector)) {
@@ -938,9 +939,50 @@
                 out.push(host);
             }
         }
-        if (out.length || strict) return out;
+        if (out.length) return out;
         const node = resolvePick(pick);
-        return node ? [node] : [];
+        if (node) return [node];
+        return shadowTargetsLoose(pick);
+    }
+
+    /**
+     * 宿主选择器失效（宿主挪位/重建、id 不稳）时，逐个打开页面上的 shadowRoot 找内部那颗球。
+     * 代价高，只在精确解析落空时跑。
+     */
+    function shadowTargetsLoose(pick) {
+        return shadowFindings(pick).map(item => item.target);
+    }
+
+    /** 放宽查找的原始结果：既给出该藏谁，也给出它所在的那层 shadow 宿主。 */
+    function shadowFindings(pick) {
+        const out = [];
+        const seen = new Set();
+        const inner = pick.innerSelector || pick.selector;
+        const matchIn = root => {
+            if (!inner) return [];
+            try {
+                return [...root.querySelectorAll(inner)];
+            } catch {
+                return [];
+            }
+        };
+        const walk = (root, depth) => {
+            if (!root?.querySelectorAll || depth > 5) return;
+            for (const node of root.querySelectorAll('*')) {
+                const sr = node.shadowRoot;
+                if (!sr) continue;
+                for (const hit of matchIn(sr)) {
+                    const target = pick.hideInner ? hit : node;
+                    if (!seen.has(target)) {
+                        seen.add(target);
+                        out.push({ target, host: node });
+                    }
+                }
+                walk(sr, depth + 1);
+            }
+        };
+        walk(document, 0);
+        return out;
     }
 
     function hideTargetOf(pick) {
@@ -1169,7 +1211,8 @@
     function pickFromCandidate(cand) {
         if (!cand?.node) return null;
         const node = cand.node;
-        const shadowHost = cand.shadowHost || null;
+        const root = node.getRootNode?.();
+        const shadowHost = cand.shadowHost || (root && root.host ? root.host : null);
         const base = {
             key: cand.key,
             label: cand.label || '悬浮件',
@@ -1664,6 +1707,25 @@
                 inlineHide(wrap);
                 covered.add(wrap);
             }
+        }
+        // 3b) 记录的选择器在 light DOM 一个都不剩、但某个 shadowRoot 里有一颗：升级成 shadow 模式
+        for (const pick of state.picks) {
+            if (pick.mode === 'shadow' || !pick.selector) continue;
+            if (safeQueryAll(pick.selector).length) continue;
+            const loose = shadowFindings({ ...pick, innerSelector: pick.selector });
+            if (!loose.length) continue;
+            const host = loose[0].host;
+            if (!host) continue;
+            pick.mode = 'shadow';
+            pick.hostSelector = cssPath(host);
+            pick.innerSelector = pick.selector;
+            pick.hideInner = false;
+            pick.selector = '';
+            const style = document.getElementById(HIDE_STYLE_ID);
+            if (style) style.textContent = state.picks.filter(item => item.mode !== 'shadow' && item.selector).map(item => `${item.selector}{display:none !important;}`).join('\n');
+            inlineHide(host);
+            covered.add(host);
+            saveState(true);
         }
         for (const pick of state.picks) watchPickSubtree(pick);
 
