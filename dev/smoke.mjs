@@ -412,6 +412,29 @@ fight4.style.setProperty('display', 'flex', 'important');   // 模拟插件夺�
 await tick(1500);
 log('33. widget fighting back stays invisible:', '| before:', JSON.stringify(before),
   '| after display:', `"${fight4.style.display}"`, '| visibility:', `"${fight4.style.visibility}"`, '| opacity:', `"${fight4.style.opacity}"`);
+// 记录瞄错了节点（同名控件另有其人）：要改瞄真正看得见的那颗
+const w5 = new Window({ url: 'http://localhost/' });
+const d5 = w5.document;
+d5.body.innerHTML = `
+<div id="sheld">
+  <div id="chat"></div>
+  <div id="form_sheld">
+    <div id="send_form"><div id="leftSendForm"></div><div id="send_textarea"></div><div id="rightSendForm"><div id="send_but"></div></div></div>
+  </div>
+</div>
+<div id="extensionsMenu" style="display:none;"><div class="list-group-item"><span>同步面板</span></div></div>
+<div id="ghost-phone" style="position:fixed;width:48px;height:48px;right:20px;top:900px;display:none;">斗罗小手机</div>
+<div id="real-phone" style="position:fixed;width:48px;height:48px;right:20px;top:300px;">斗罗小手机</div>`;
+const real5 = d5.getElementById('real-phone');
+real5.getBoundingClientRect = () => ({ left: 320, top: 300, right: 368, bottom: 348, width: 48, height: 48, x: 320, y: 300 });
+w5.localStorage.setItem('tt-bottom-dock:state', JSON.stringify({
+  added: [],
+  picks: [{ key: 'id:ghost-phone', label: '斗罗小手机', icon: '', mode: 'css', selector: '#ghost-phone', fp: { tag: 'div', classes: [], text: '斗罗小手机' } }],
+}));
+w5.eval(fs.readFileSync(indexPath, 'utf8'));
+await tick(2600);
+log('34. retarget to the visible twin:', '| selector:', JSON.parse(w5.localStorage.getItem('tt-bottom-dock:state')||'{}').picks?.[0]?.selector,
+  '| real:', `"${real5.style.display}"`, `"${real5.style.visibility}"`);
 log('DONE3');
 
 // 冒烟跑完后主动退出：happy-dom 内部定时器不会自己释放

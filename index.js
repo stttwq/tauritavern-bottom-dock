@@ -553,6 +553,7 @@
      * 图标是唯一入口，丢了整个扩展等于不存在，所以这条必须常驻。
      */
     let triggerWatchdog = null;
+    let triggerTick = 0;
 
     function watchTrigger() {
         if (triggerWatchdog) return;
@@ -570,6 +571,11 @@
                 // 顺带补一次隐藏：MutationObserver 在个别 WebView 里会漏掉重建，
                 // 宁可每 1.2s 对一次账，也不要让收纳过的控件自己冒出来
                 applyPicks();
+                // 每三轮（约 3.6s）复查一次：记录瞄错了节点就把可见的那颗顶上
+                triggerTick += 1;
+                if (triggerTick % 3 === 1) {
+                    for (const pick of state.picks) confirmHidden(pick);
+                }
             } catch {
                 /* 看门狗自己不能抛 */
             }
@@ -1539,7 +1545,8 @@
         if (!style) return false;
         if (style.display === 'none') return true;
         if (style.visibility === 'hidden') return true;
-        const opacity = Number(style.opacity);
+        const rawOpacity = String(style.opacity ?? '').trim();
+        const opacity = rawOpacity === '' ? 1 : Number(rawOpacity);   // 空值不能当 0，否则所有元素都被判成"看不见"
         if (Number.isFinite(opacity) && opacity <= 0.05) return true;
         return false;
     }
@@ -1667,7 +1674,20 @@
         if (!state.picks.includes(pick)) return;
         const targets = hideTargetsOf(pick);
         const visible = targets.filter(node => !isVisuallyHidden(node) && !safeQueryAll(pick.wrap).includes(node));
-        if (!visible.length) return;
+
+        // 记录瞄的不是屏幕上那颗球（同名控件还另有其人）：改瞄真正看得见的那个
+        if (!visible.length) {
+            const stray = allCandidates().find(cand => coup(cand, pick, targets));
+            if (stray) {
+                pick.selector = cssPath(stray.node);
+                pick.fp = fingerprint(stray.node);
+                pick.key = stray.key;
+                applyPicks();
+                saveState(true);
+                toast(`已对准「${pick.label}」真正的那个球`);
+            }
+            return;
+        }
 
         for (const node of visible) {
             let cur = node.parentElement;
@@ -1684,6 +1704,15 @@
             }
         }
         toast(`「${pick.label}」会把自己改回可见，可能藏不干净`);
+    }
+
+    /** 同名、可见、又不在我们已处理范围内的候选。 */
+    function coup(cand, pick, targets) {
+        if (!cand?.node || cand.label !== pick.label) return false;
+        if (targets.includes(cand.node)) return false;
+        if (isProtectedChrome(cand.node)) return false;
+        if (!isPageVisible(cand.node) || isVisuallyHidden(cand.node)) return false;
+        return true;
     }
 
     function releaseAllPicks() {
