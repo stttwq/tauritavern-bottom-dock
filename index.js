@@ -1492,31 +1492,56 @@
     /** 记住被我们内联藏过的节点（用 Map 而不是 WeakMap，才能主动把"没人管"的节点放出来）。 */
     const inlineHidden = new Map();
 
+    // 只设 display 是不够的：有些插件每一帧都把 display 改回去，球就又出来了。
+    // 四条一起上，只要有一条没被插件重写，它就看不见。
+    const HIDE_PROPS = {
+        display: 'none',
+        visibility: 'hidden',
+        opacity: '0',
+        'pointer-events': 'none',
+    };
+
     function inlineHide(node) {
         if (!node?.style) return;
         if (!inlineHidden.has(node)) {
-            inlineHidden.set(node, {
-                display: [node.style.getPropertyValue('display'), node.style.getPropertyPriority('display')],
-                pointerEvents: [node.style.getPropertyValue('pointer-events'), node.style.getPropertyPriority('pointer-events')],
-            });
+            const saved = {};
+            for (const prop of Object.keys(HIDE_PROPS)) {
+                saved[prop] = [node.style.getPropertyValue(prop), node.style.getPropertyPriority(prop)];
+            }
+            inlineHidden.set(node, saved);
         }
         node.dataset.ttDockHidden = '1';
-        node.style.setProperty('display', 'none', 'important');
+        for (const [prop, value] of Object.entries(HIDE_PROPS)) node.style.setProperty(prop, value, 'important');
     }
 
     function inlineShow(node) {
         if (!node?.style) return;
         const saved = inlineHidden.get(node);
         if (saved) {
-            for (const [prop, value] of Object.entries(saved)) {
+            for (const prop of Object.keys(HIDE_PROPS)) {
+                const value = saved[prop] || ['', ''];
                 node.style.removeProperty(prop);
                 if (value[0]) node.style.setProperty(prop, value[0], value[1] || '');
             }
             inlineHidden.delete(node);
         } else {
-            node.style.removeProperty('display');
+            for (const prop of Object.keys(HIDE_PROPS)) node.style.removeProperty(prop);
         }
         delete node.dataset.ttDockHidden;
+    }
+
+    /** 真的看不见了吗（隐藏属性被插件改回来时返回 false）。 */
+    function isVisuallyHidden(node) {
+        if (!node?.isConnected) return true;
+        const style = styleOf(node);
+        const { w, h } = boxSize(node);
+        if (!w || !h) return true;
+        if (!style) return false;
+        if (style.display === 'none') return true;
+        if (style.visibility === 'hidden') return true;
+        const opacity = Number(style.opacity);
+        if (Number.isFinite(opacity) && opacity <= 0.05) return true;
+        return false;
     }
 
     /**
@@ -1605,6 +1630,12 @@
                 inlineHide(target);
                 covered.add(target);
             }
+            // 3a) 记录的按钮藏不住时，连带藏掉它所在的那层小悬浮容器
+            for (const wrap of safeQueryAll(pick.wrap)) {
+                if (isProtectedChrome(wrap)) continue;
+                inlineHide(wrap);
+                covered.add(wrap);
+            }
         }
         // 3) 收尾：没人负责的隐藏一律撤销，别让某个控件被"藏了但记录没了"卡死
         releaseOrphans(covered);
@@ -1625,6 +1656,34 @@
         applyPicks();
         saveState(true);
         toast(`已收纳「${pick.label}」`);
+        setTimeout(() => confirmHidden(pick), 900);
+    }
+
+    /**
+     * 收纳完验证一次：真看不见就结束；还被插件改回显示，就把最近的那层小悬浮容器一起藏掉，
+     * 藏不住则明说，不装作成功。
+     */
+    function confirmHidden(pick) {
+        if (!state.picks.includes(pick)) return;
+        const targets = hideTargetsOf(pick);
+        const visible = targets.filter(node => !isVisuallyHidden(node) && !safeQueryAll(pick.wrap).includes(node));
+        if (!visible.length) return;
+
+        for (const node of visible) {
+            let cur = node.parentElement;
+            for (let i = 0; cur && i < 3; i += 1, cur = cur.parentElement) {
+                if (isProtectedChrome(cur) || cur === document.body) break;
+                const pos = effectivePosition(cur, styleOf(cur));
+                if (pos !== 'fixed' && pos !== 'absolute') continue;
+                const { w, h } = boxSize(cur);
+                if (w > 520 || h > 520) continue;
+                pick.wrap = cssPath(cur);
+                applyPicks();
+                saveState(true);
+                return;
+            }
+        }
+        toast(`「${pick.label}」会把自己改回可见，可能藏不干净`);
     }
 
     function releaseAllPicks() {

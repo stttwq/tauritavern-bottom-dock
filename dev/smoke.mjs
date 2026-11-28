@@ -386,6 +386,32 @@ pillA.style.setProperty('display', 'none', 'important');
 rsf3.append(d3.createElement('div'));
 await tick(1400);
 log('32. orphan hidden node released:', `"${pillA.style.display}"`);
+
+// 插件每一帧把 display 改回来时，仍然要看不见（visibility / opacity 一起压住）
+const w4 = new Window({ url: 'http://localhost/' });
+const d4 = w4.document;
+d4.body.innerHTML = `
+<div id="sheld">
+  <div id="chat"></div>
+  <div id="form_sheld">
+    <div id="send_form"><div id="leftSendForm"></div><div id="send_textarea"></div><div id="rightSendForm"><div id="send_but"></div></div></div>
+  </div>
+</div>
+<div id="extensionsMenu" style="display:none;"><div class="list-group-item"><span>同步面板</span></div></div>
+<div id="fighting-ball" style="position:fixed;width:48px;height:48px;right:20px;top:200px;">打架球</div>`;
+const fight4 = d4.getElementById('fighting-ball');
+fight4.getBoundingClientRect = () => ({ left: 320, top: 200, right: 368, bottom: 248, width: 48, height: 48, x: 320, y: 200 });
+w4.localStorage.setItem('tt-bottom-dock:state', JSON.stringify({
+  added: [],
+  picks: [{ key: 'id:fighting-ball', label: '打架球', icon: '', mode: 'css', selector: '#fighting-ball', fp: { tag: 'div', classes: [], text: '打架球' } }],
+}));
+w4.eval(fs.readFileSync(indexPath, 'utf8'));
+await tick(1400);
+const before = { display: fight4.style.display, visibility: fight4.style.visibility, opacity: fight4.style.opacity };
+fight4.style.setProperty('display', 'flex', 'important');   // 模拟插件夺回 display
+await tick(1500);
+log('33. widget fighting back stays invisible:', '| before:', JSON.stringify(before),
+  '| after display:', `"${fight4.style.display}"`, '| visibility:', `"${fight4.style.visibility}"`, '| opacity:', `"${fight4.style.opacity}"`);
 log('DONE3');
 
 // 冒烟跑完后主动退出：happy-dom 内部定时器不会自己释放
