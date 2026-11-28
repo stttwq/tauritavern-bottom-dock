@@ -914,17 +914,17 @@
             toast(`「${pick.label || '控件'}」只在它原来的页面有效`);
             return;
         }
-        // 临时复活：连带着藏起来的宿主层一起还原（只还原要被点的那一份，避免露出其它件）
-        const restores = [];
-        for (const target of targets) restores.push(revealForClick(target));
-        for (const wrap of safeQueryAll(pick.wrap)) restores.push(revealForClick(wrap));
-        try {
-            dispatchTap(primaryControl(clickNode));
-        } finally {
-            setTimeout(() => {
-                for (const restore of restores) restore();
-            }, 420);
-        }
+        // 临时完全复活：目标与它所在的宿主层都按原样式还原（不是 visibility:hidden 那种假复活——
+        // 很多悬浮件的处理器会查 getComputedStyle / elementFromPoint，假复活在它们眼里等于不存在）。
+        // 露在屏幕上 0.5 秒左右，点完立刻按记录藏回去。
+        const reveal = new Set([...targets]);
+        for (const wrap of safeQueryAll(pick.wrap)) reveal.add(wrap);
+        for (const node of reveal) inlineShow(node);
+        setTimeout(() => {
+            const ctl = primaryControl(clickNode) || clickNode;
+            dispatchTap(ctl);
+            setTimeout(() => applyPicks(), 900);
+        }, 80);
     }
 
     /**
