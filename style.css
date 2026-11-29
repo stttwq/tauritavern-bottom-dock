@@ -46,6 +46,24 @@
     transform: scale(0.94);
 }
 
+/* 没有底栏的页面（聊天列表、设置）：贴右下角浮着，进聊天页自动归位到发送键左侧 */
+#tt-dock-trigger.is-floating {
+    position: fixed;
+    right: 12px;
+    bottom: calc(env(safe-area-inset-bottom, 0px) + 88px);
+    z-index: 9997;
+    width: 42px;
+    height: 42px;
+    margin: 0;
+    border-radius: 50%;
+    background: rgba(40, 40, 46, 0.82);
+    backdrop-filter: blur(6px);
+    box-shadow: 0 2px 10px rgba(0, 0, 0, 0.35);
+    color: #d8d8de;
+    opacity: 0.9;
+    font-size: 20px;
+}
+
 /* ───────── 面板 ───────── */
 
 #tt-dock-pop {

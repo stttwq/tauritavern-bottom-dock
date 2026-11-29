@@ -23,11 +23,13 @@
     const TOAST_ID = 'tt-dock-toast';
     const HINT_ID = 'tt-dock-pick-hint';
     const LONG_PRESS_MS = 550;
+    const CLEAN_STYLE_ID = 'tt-dock-clean-style';
 
     const DEFAULT_STATE = {
         added: [],      // 已收进面板的魔棒项 key
         usage: {},      // key -> 次数
         picks: [],      // 已收纳的悬浮件
+        cleans: [],     // 主页净化：被隐藏的装饰元素（版本号、欢迎页这类）
     };
 
     let state = normalizeState(null);
@@ -38,6 +40,7 @@
     let refreshTimer = 0;
     let saveTimer = 0;
     let picking = false;
+    let pickMode = 'pick';
     let pickHintEl = null;
     let popEl = null;
     let popView = 'dock';
@@ -270,6 +273,27 @@
                     next.usage[key] = Number(count);
                 }
             }
+        }
+        if (Array.isArray(value.cleans)) {
+            next.cleans = value.cleans
+                .map(item => {
+                    if (!item || typeof item !== 'object') return null;
+                    const smart = typeof item.smart === 'string' ? item.smart : '';
+                    const selector = typeof item.selector === 'string' ? item.selector.trim() : '';
+                    if (!smart && !selector) return null;
+                    return {
+                        key: typeof item.key === 'string' && item.key.trim()
+                            ? item.key.trim()
+                            : (smart ? `smart:${smart}` : `clean:${selector}`),
+                        label: typeof item.label === 'string' ? item.label.slice(0, 12) : '',
+                        smart,
+                        selector: smart ? '' : selector,
+                        fp: item.fp && typeof item.fp === 'object'
+                            ? { tag: String(item.fp.tag || ''), text: String(item.fp.text || '').slice(0, 16) }
+                            : null,
+                    };
+                })
+                .filter(Boolean);
         }
         if (Array.isArray(value.picks)) {
             next.picks = value.picks
@@ -516,13 +540,13 @@
                 if (right) right.insertBefore(trigger, right.firstElementChild);
                 else host.append(trigger);
             }
+            // 有了真实底栏就摘掉悬浮态；仍在没有底栏的页面（列表页、设置页）就贴边浮着
+            trigger.classList.toggle('is-floating', trigger.parentElement !== host);
             // 万一被某条记录或别的扩展藏了，恢复自己（内联 important 压过任何样式表规则）
             trigger.style.setProperty('display', 'flex', 'important');
             trigger.style.setProperty('visibility', 'visible', 'important');
             return trigger;
         }
-
-        if (!host) return null;
 
         trigger = el('button', 'tt-dock-trigger');
         trigger.type = 'button';
@@ -544,7 +568,12 @@
         });
 
         if (right) right.insertBefore(trigger, right.firstElementChild);
-        else host.append(trigger);
+        else if (host) host.append(trigger);
+        else {
+            // 没有底栏的页面（聊天列表、设置）也要有入口：贴右下角浮着
+            trigger.classList.add('is-floating');
+            document.body.append(trigger);
+        }
         return trigger;
     }
 
@@ -559,13 +588,14 @@
         if (triggerWatchdog) return;
         triggerWatchdog = setInterval(() => {
             try {
+                // 净化不依赖底栏：列表页、设置页都要生效
+                applyCleans();
                 const host = document.getElementById('rightSendForm')
                     || document.getElementById('send_form')
                     || document.getElementById('form_sheld');
-                if (!host) return;
                 const trigger = document.getElementById(TRIGGER_ID);
-                if (!trigger || trigger.parentElement !== host
-                    || getComputedStyle(trigger).display === 'none') {
+                const adrift = trigger && (host ? trigger.parentElement !== host : trigger.parentElement !== document.body);
+                if (!trigger || adrift || getComputedStyle(trigger).display === 'none') {
                     ensureTrigger();
                 }
                 // 顺带补一次隐藏：MutationObserver 在个别 WebView 里会漏掉重建，
@@ -651,8 +681,12 @@
         popEl.replaceChildren();
 
         const header = el('div', 'tt-dock-header');
-        const title = el('div', 'tt-dock-title', popView === 'dock' ? '收纳' : '添加到收纳');
-        title.append(el('span', 'tt-dock-count', String(state.added.length + state.picks.length)));
+        const titleText = popView === 'dock' ? '收纳' : popView === 'clean' ? '净化' : '添加到收纳';
+        const title = el('div', 'tt-dock-title', titleText);
+        const count = popView === 'clean'
+            ? state.cleans.length
+            : state.added.length + state.picks.length;
+        title.append(el('span', 'tt-dock-count', String(count)));
         const close = el('button', 'tt-dock-close', '×');
         close.type = 'button';
         close.dataset.action = 'close';
@@ -661,6 +695,7 @@
 
         const body = el('div', 'tt-dock-body');
         if (popView === 'dock') body.append(...dockSections());
+        else if (popView === 'clean') body.append(...cleanSections());
         else body.append(...addSections());
 
         const footer = el('div', 'tt-dock-footer');
@@ -672,6 +707,10 @@
             pick.type = 'button';
             pick.dataset.action = 'pick';
             footer.append(add, pick);
+            const clean = el('button', 'tt-dock-action', '净化主页');
+            clean.type = 'button';
+            clean.dataset.action = 'view-clean';
+            footer.append(clean);
             if (state.picks.length) {
                 const reset = el('button', 'tt-dock-action', '全部放回');
                 reset.type = 'button';
@@ -679,6 +718,19 @@
                 reset.title = '把所有悬浮件恢复显示';
                 footer.append(reset);
             }
+        } else if (popView === 'clean') {
+            const back = el('button', 'tt-dock-action', '← 返回');
+            back.type = 'button';
+            back.dataset.action = 'view-dock';
+            const auto = el('button', 'tt-dock-action', '自动清理');
+            auto.type = 'button';
+            auto.dataset.action = 'auto-clean';
+            auto.title = '隐藏顶部版本号与默认欢迎页';
+            const pick = el('button', 'tt-dock-action', '点选隐藏');
+            pick.type = 'button';
+            pick.dataset.action = 'pick-clean';
+            pick.title = '点页面上任何想隐藏的东西';
+            footer.append(back, auto, pick);
         } else {
             const back = el('button', 'tt-dock-action', '← 返回');
             back.type = 'button';
@@ -740,6 +792,39 @@
         return out;
     }
 
+    function cleanSections() {
+        const out = [];
+        if (!state.cleans.length) {
+            out.push(el('div', 'tt-dock-empty',
+                '这一页只藏装饰，不动按钮。点下面的「自动清理」收起版本号和默认欢迎页；或「点选隐藏」手点。'));
+            return out;
+        }
+        const grid = el('div', 'tt-dock-grid');
+        for (const item of state.cleans) {
+            const cell = makeCell({
+                clean: item.key,
+                label: item.label || '元素',
+                icon: { type: 'text', value: item.smart ? '✦' : '◻' },
+            });
+            const live = cleanTargets(item).length > 0;
+            if (!live) {
+                cell.classList.add('is-off');
+                cell.title = `${item.label || '元素'} · 当前页面没找到`;
+            }
+            cell.append(removeButton({ clean: item.key }));
+            grid.append(cell);
+        }
+        out.push(section('已隐藏 · × 恢复显示', grid));
+
+        const all = el('button', 'tt-dock-action', '全部恢复');
+        all.type = 'button';
+        all.dataset.action = 'release-cleans';
+        const wrap = el('div', 'tt-dock-grid');
+        wrap.append(all);
+        out.push(section('恢复', wrap));
+        return out;
+    }
+
     function addSections() {
         const out = [];
 
@@ -779,8 +864,9 @@
     function removeButton(data) {
         const remove = el('button', 'tt-dock-remove', '×');
         remove.type = 'button';
-        remove.dataset.action = data.pick ? 'remove-pick' : 'remove-entry';
-        if (data.pick) remove.dataset.pick = data.pick;
+        remove.dataset.action = data.clean ? 'remove-clean' : data.pick ? 'remove-pick' : 'remove-entry';
+        if (data.clean) remove.dataset.clean = data.clean;
+        else if (data.pick) remove.dataset.pick = data.pick;
         else remove.dataset.key = data.key;
         remove.title = '放回';
         return remove;
@@ -790,7 +876,10 @@
         const cell = el('button', 'tt-dock-cell');
         cell.type = 'button';
 
-        if (item.pick) {
+        if (item.clean) {
+            cell.dataset.clean = item.clean;
+            cell.title = item.label;
+        } else if (item.pick) {
             cell.dataset.pick = item.pick;
             cell.title = item.label;
         } else if (item.candidate) {
@@ -823,6 +912,31 @@
             popView = 'add';
             renderPop();
             positionPop();
+            return;
+        }
+        if (action === 'view-clean') {
+            popView = 'clean';
+            renderPop();
+            positionPop();
+            return;
+        }
+        if (action === 'auto-clean') {
+            autoClean();
+            return;
+        }
+        if (action === 'release-cleans') {
+            event.stopPropagation();
+            releaseCleans();
+            return;
+        }
+        if (action === 'remove-clean') {
+            event.stopPropagation();
+            removeClean(actionEl.dataset.clean);
+            return;
+        }
+        if (action === 'pick-clean') {
+            closePop();
+            togglePickMode(true, 'clean');
             return;
         }
         if (action === 'view-dock') {
@@ -1736,18 +1850,18 @@
         'pointer-events': 'none',
     };
 
-    function inlineHide(node) {
+    function inlineHide(node, registry = inlineHidden, flag = 'ttDockHidden') {
         if (!node?.style) return;
-        if (!inlineHidden.has(node)) {
+        if (!registry.has(node)) {
             const saved = {};
             for (const prop of Object.keys(HIDE_PROPS)) {
                 saved[prop] = [node.style.getPropertyValue(prop), node.style.getPropertyPriority(prop)];
             }
-            inlineHidden.set(node, saved);
+            registry.set(node, saved);
         }
-        node.dataset.ttDockHidden = '1';
+        node.dataset[flag] = '1';
         for (const [prop, value] of Object.entries(HIDE_PROPS)) node.style.setProperty(prop, value, 'important');
-        ensureNodeGuard(node);
+        ensureNodeGuard(node, registry);
     }
 
     /**
@@ -1756,10 +1870,10 @@
      */
     const nodeGuards = new Map();
 
-    function ensureNodeGuard(node) {
+    function ensureNodeGuard(node, registry = inlineHidden) {
         if (nodeGuards.has(node)) return;
         const observer = new MutationObserver(() => {
-            if (!inlineHidden.has(node)) return;
+            if (!registry.has(node)) return;
             for (const [prop, value] of Object.entries(HIDE_PROPS)) {
                 const keep = node.style.getPropertyValue(prop) === value
                     && node.style.getPropertyPriority(prop) === 'important';
@@ -1770,22 +1884,22 @@
         nodeGuards.set(node, observer);
     }
 
-    function inlineShow(node) {
+    function inlineShow(node, registry = inlineHidden, flag = 'ttDockHidden') {
         if (!node?.style) return;
-        const saved = inlineHidden.get(node);
+        const saved = registry.get(node);
         if (saved) {
             for (const prop of Object.keys(HIDE_PROPS)) {
                 const value = saved[prop] || ['', ''];
                 node.style.removeProperty(prop);
                 if (value[0]) node.style.setProperty(prop, value[0], value[1] || '');
             }
-            inlineHidden.delete(node);
+            registry.delete(node);
         } else {
             for (const prop of Object.keys(HIDE_PROPS)) node.style.removeProperty(prop);
         }
         nodeGuards.get(node)?.disconnect();
         nodeGuards.delete(node);
-        delete node.dataset.ttDockHidden;
+        delete node.dataset[flag];
     }
 
     /** 真的看不见了吗（隐藏属性被插件改回来时返回 false）。 */
@@ -1820,6 +1934,201 @@
         for (const node of marked) {
             if (!covered.has(node)) inlineShow(node);
         }
+    }
+
+    /* ───────────────────────── 主页净化 ───────────────────────── */
+    // 只藏"静态装饰"：版本号串、欢迎页这类。按钮、面板入口、发送区一律不碰。
+
+    const cleanHidden = new Map();
+
+    /** 内置识别规则：按文字认，认不到就什么都不做，不会瞎藏。 */
+    const SMART_CLEANS = {
+        version: {
+            label: '顶部版本号',
+            re: /^TauriTavern\b[\s\S]{0,80}$/iu,
+            max: 120,
+            note: '设置面板标题下那行版本串',
+        },
+        welcome: {
+            label: 'Assistant 欢迎页',
+            re: /试着问我一些问题吧|欢迎页面助手/u,
+            max: 400,
+            note: '第 0 层的默认欢迎语',
+        },
+    };
+
+    function depthOf(node) {
+        let depth = 0;
+        let cur = node;
+        while (cur && cur !== document.body && depth < 40) {
+            cur = cur.parentElement;
+            depth += 1;
+        }
+        return depth;
+    }
+
+    function textOf(node) {
+        return String(node?.textContent || '').replace(/\s+/gu, ' ').trim();
+    }
+
+    /** 从一段文字往上收一层：收成"这一行 / 这一块"，但不许收进按钮和整屏容器。 */
+    function expandForClean(node, maxLen) {
+        let cur = node;
+        const vh = window.innerHeight || 800;
+        for (let i = 0; i < 2; i += 1) {
+            const parent = cur.parentElement;
+            if (!parent || parent === document.body || parent === document.documentElement) break;
+            if (isProtectedChrome(parent)) break;
+            const text = textOf(parent);
+            if (!text || text.length > maxLen) break;
+            // 只往上收"纯包装层"：父节点除我们之外没有别的元素，收上去不会吃掉别的控件
+            if (parent.childElementCount !== 1) break;
+            if (parent.querySelector('button, input, textarea, select, a[href]')) break;
+            const { h } = boxSize(parent);
+            if (h > vh * 0.45) break;
+            cur = parent;
+        }
+        return cur;
+    }
+
+    /** 按文字找最里层命中，再往上收到一块完整的行。 */
+    function findByText(re, maxLen) {
+        let best = null;
+        let bestDepth = -1;
+        for (const node of document.querySelectorAll('body *')) {
+            const tag = node.tagName;
+            if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'NOSCRIPT' || tag === 'TEMPLATE') continue;
+            if (isProtectedChrome(node)) continue;
+            const text = textOf(node);
+            if (!text || text.length > maxLen) continue;
+            if (!re.test(text)) continue;
+            const depth = depthOf(node);
+            if (depth >= bestDepth) {
+                best = node;
+                bestDepth = depth;
+            }
+        }
+        if (!best) return null;
+        // 欢迎页：优先收成整条消息（ST 的 .mes），名字与头像一起消失
+        if (/欢迎页面助手|试着问我/u.test(String(best.textContent || ''))) {
+            let cur = best;
+            for (let i = 0; i < 10 && cur && cur !== document.body; i += 1, cur = cur.parentElement) {
+                const cls = String(cur.className || '');
+                if (/\bmes\b|mes_block|message/i.test(cls) && textOf(cur).length <= maxLen * 2) return cur;
+            }
+        }
+        return expandForClean(best, maxLen);
+    }
+
+    function cleanTargets(item) {
+        const out = [];
+        if (item.smart) {
+            const rule = SMART_CLEANS[item.smart];
+            if (!rule) return out;
+            const node = findByText(rule.re, rule.max);
+            if (node) out.push(node);
+            return out;
+        }
+        for (const node of safeQueryAll(item.selector)) {
+            if (!isProtectedChrome(node)) out.push(node);
+        }
+        if (out.length) return out;
+        const text = item.fp?.text;
+        if (text && text.length >= 2) {
+            try {
+                const esc = text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+                const node = findByText(new RegExp(esc, 'u'), 400);
+                if (node) out.push(node);
+            } catch {
+                /* 文字里带正则元字符，认不出来就算了 */
+            }
+        }
+        return out;
+    }
+
+    function applyCleans() {
+        const covered = new Set();
+        const rules = [];
+        for (const item of state.cleans) {
+            for (const node of cleanTargets(item)) {
+                if (isProtectedChrome(node) || node === document.body) continue;
+                inlineHide(node, cleanHidden, 'ttDockClean');
+                covered.add(node);
+                if (!item.smart && item.selector) rules.push(item.selector);
+            }
+        }
+
+        // 样式表兜底：选择器稳定的记录，节点被重建也能直接命中
+        let style = document.getElementById(CLEAN_STYLE_ID);
+        if (rules.length) {
+            if (!style) {
+                style = el('style', '', '');
+                style.id = CLEAN_STYLE_ID;
+                document.head.append(style);
+            }
+            style.textContent = rules.map(selector => `${selector}{display:none !important;}`).join('\n');
+        } else {
+            style?.remove();
+        }
+
+        for (const node of [...cleanHidden.keys()]) {
+            if (!covered.has(node) || !node.isConnected) inlineShow(node, cleanHidden, 'ttDockClean');
+        }
+    }
+
+    function addClean(item) {
+        if (!item) return false;
+        if (state.cleans.some(exist => exist.key === item.key)) {
+            toast('已经藏过了');
+            return false;
+        }
+        state.cleans.push(item);
+        applyCleans();
+        saveState(true);
+        renderPopIfOpen();
+        toast(`已隐藏「${item.label || '元素'}」`);
+        return true;
+    }
+
+    function removeClean(key) {
+        state.cleans = state.cleans.filter(item => item.key !== key);
+        applyCleans();
+        saveState(true);
+        renderPopIfOpen();
+        toast('已恢复显示');
+    }
+
+    function releaseCleans() {
+        for (const node of [...cleanHidden.keys()]) inlineShow(node, cleanHidden, 'ttDockClean');
+        state.cleans = [];
+        applyCleans();
+        saveState(true);
+        renderPopIfOpen();
+        toast('主页装饰已全部恢复');
+    }
+
+    /** 自动清理：只加"现在认得到"的那几条，认不到的明说，不等下次。 */
+    function autoClean() {
+        const added = [];
+        const missing = [];
+        for (const [id, rule] of Object.entries(SMART_CLEANS)) {
+            const key = `smart:${id}`;
+            if (state.cleans.some(item => item.key === key)) continue;
+            if (!findByText(rule.re, rule.max)) {
+                missing.push(rule.label);
+                continue;
+            }
+            state.cleans.push({ key, label: rule.label, smart: id, selector: '', fp: null });
+            added.push(rule.label);
+        }
+        if (added.length) {
+            applyCleans();
+            saveState(true);
+            renderPopIfOpen();
+        }
+        if (added.length) toast(`已隐藏：${added.join('、')}`);
+        else if (missing.length) toast(`当前页面没找到：${missing.join('、')}`);
+        else toast('该藏的已经藏好了');
     }
 
     const droppedPicks = new Set();
@@ -2162,17 +2471,18 @@
         toast('已移出收纳，恢复显示');
     }
 
-    function togglePickMode(force) {
+    function togglePickMode(force, mode = 'pick') {
         const next = typeof force === 'boolean' ? force : !picking;
         if (next === picking) return;
         picking = next;
+        pickMode = mode;
         document.documentElement.classList.toggle('tt-dock-picking', picking);
 
         if (picking) {
             closePop();
             pickHintEl = el('div', '', '');
             pickHintEl.id = HINT_ID;
-            const text = el('span', '', '点一下要收纳的悬浮按钮');
+            const text = el('span', '', pickMode === 'clean' ? '点一下要隐藏的东西' : '点一下要收纳的悬浮按钮');
             const cancel = el('button', 'tt-dock-action', '取消');
             cancel.type = 'button';
             cancel.addEventListener('click', event => {
@@ -2200,6 +2510,24 @@
 
         event.preventDefault();
         event.stopPropagation();
+
+        if (pickMode === 'clean') {
+            const raw = event.composedPath?.()[0] || target;
+            const base = raw instanceof HTMLElement ? raw : null;
+            if (base) {
+                const node = expandForClean(base, 400);
+                const label = (textOf(node) || node.tagName.toLowerCase()).slice(0, 10);
+                addClean({
+                    key: `clean:${cssPath(node)}`,
+                    label,
+                    smart: '',
+                    selector: cssPath(node),
+                    fp: { tag: node.tagName.toLowerCase(), text: textOf(node).slice(0, 16) },
+                });
+            }
+            togglePickMode(false);
+            return;
+        }
 
         const cand = candidateFromEvent(event);
         if (cand) {
@@ -2423,6 +2751,11 @@
         } catch {
             /* 忽略 */
         }
+        try {
+            applyCleans();
+        } catch {
+            /* 净化失败不拖累其它步骤 */
+        }
         if (!document.getElementById('form_sheld')) return;
         try {
             entries = collectEntries();
@@ -2508,6 +2841,7 @@
         refresh();
         watchMenu();
         watchTrigger();
+        applyCleans();
         applyPicks();
         startDragWatch();
 

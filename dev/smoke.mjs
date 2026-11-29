@@ -709,6 +709,74 @@ const visible13 = dlph.style.display !== 'none';
 wrap13.setAttribute('data-open', '0');           // 用户收起手机
 await tick(1600);
 log('42. dlph phone: opened:', opened13, '| host visible while open:', visible13, '| hidden after close:', `"${dlph.style.display}"`);
+// 主页净化：版本号串与默认欢迎页按文字识别后藏掉，且不依赖聊天界面存在
+const hiddenUp = (node, depth = 3) => {
+  let cur = node;
+  for (let i = 0; cur && i <= depth; i += 1, cur = cur.parentElement) {
+    if (cur.style?.display === 'none' || cur.style?.visibility === 'hidden') return cur;
+  }
+  return null;
+};
+const w14 = new Window({ url: 'http://localhost/' });
+const d14 = w14.document;
+d14.body.innerHTML = `
+<div id="top-settings-holder"><div class="drawer-header"><div class="drawer-title">TauriTavern 2.5.0 'main' (342b44824e89)</div></div>
+  <div class="drawer-body"><button id="some-button">设置</button></div></div>
+<div id="chat">
+  <div class="mes" id="welcome-mes">
+    <div class="ch_name">Assistant</div>
+    <div class="mes_text">如果你已连接到 API，试着问我一些问题吧！ 提示：从他们的“更多...”菜单中将任何角色设置为你的欢迎页面助手。</div>
+  </div>
+</div>`;
+const version14 = d14.querySelector('.drawer-title');
+const welcome14 = d14.getElementById('welcome-mes');
+const holder14 = d14.getElementById('top-settings-holder');
+w14.localStorage.setItem('tt-bottom-dock:state', JSON.stringify({
+  added: [],
+  picks: [],
+  cleans: [
+    { key: 'smart:version', label: '顶部版本号', smart: 'version' },
+    { key: 'smart:welcome', label: 'Assistant 欢迎页', smart: 'welcome' },
+  ],
+}));
+w14.eval(fs.readFileSync(indexPath, 'utf8'));
+await tick(1400);
+const hidden14 = hiddenUp(version14);
+log('43. home cleaned:', '| version hidden:', Boolean(hidden14), `(${hidden14?.className || '-'})`,
+  '| welcome:', `"${welcome14.style.display}/${welcome14.style.visibility}"`,
+  '| holder intact:', `"${holder14.style.display}"`, '| button intact:', `"${d14.getElementById('some-button').style.display}"`);
+
+// 插件把 display 改回来也不许复活；从面板里 × 掉之后必须真的回来
+hidden14?.style.setProperty('display', 'block', 'important');
+await tick(700);
+const kept14 = hidden14?.style.display;
+d14.getElementById('tt-dock-trigger')?.dispatchEvent(new w14.MouseEvent('click', { bubbles: true }));
+await tick(200);
+const cleanBtn14 = d14.querySelector('#tt-dock-pop [data-action="view-clean"]');
+cleanBtn14?.dispatchEvent(new w14.MouseEvent('click', { bubbles: true }));
+await tick(200);
+const remove14 = d14.querySelector('#tt-dock-pop .tt-dock-remove[data-clean="smart:version"]');
+remove14?.dispatchEvent(new w14.MouseEvent('click', { bubbles: true }));
+await tick(500);
+log('44. clean holds then releases:', '| kept hidden:', `"${kept14}"`,
+  '| panel reached:', Boolean(cleanBtn14), Boolean(remove14),
+  '| released:', `"${hidden14?.style.display}"`);
+
+// 净化路径不许碰到酒馆核心控件与扩展自己的 UI
+const w15 = new Window({ url: 'http://localhost/' });
+const d15 = w15.document;
+d15.body.innerHTML = `
+<div id="sheld"><div id="chat"></div><div id="form_sheld"><div id="send_form">
+<div id="leftSendForm"></div><div id="send_textarea"></div><div id="rightSendForm"><div id="send_but">send</div></div>
+</div></div></div>
+<div id="extensionsMenu" style="display:none;"><div class="list-group-item"><span>同步面板</span></div></div>`;
+w15.localStorage.setItem('tt-bottom-dock:state', JSON.stringify({
+  added: [], picks: [], cleans: [{ key: 'clean:#send_but', label: '发送', selector: '#send_but' }],
+}));
+w15.eval(fs.readFileSync(indexPath, 'utf8'));
+await tick(1400);
+log('45. clean refuses core controls:', `"${d15.getElementById('send_but').style.display}"`,
+  '| trigger alive:', Boolean(d15.getElementById('tt-dock-trigger')));
 log('DONE3');
 
 // 冒烟跑完后主动退出：happy-dom 内部定时器不会自己释放
